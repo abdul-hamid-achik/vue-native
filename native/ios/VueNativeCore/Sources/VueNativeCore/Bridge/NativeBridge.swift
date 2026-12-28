@@ -1052,10 +1052,17 @@ public final class NativeBridge {
 
         // layout(mode: .fitContainer) instructs Yoga to use rootView.bounds as the
         // available space rather than computing it from children, matching CSS behaviour.
+        // Yoga assigns `frame`, which UIKit leaves undefined on a transformed view (a
+        // scale in progress came out resized), so lay out with identity transforms.
+        let transformed = Self.transformedViews(in: rootView)
+        transformed.forEach { $0.view.transform = .identity }
+
         rootView.flex.layout(mode: .fitContainer)
 
         // After the main layout pass, recompute content sizes for all scroll views.
         updateScrollViewContentSizes()
+
+        transformed.forEach { $0.view.transform = $0.transform }
 
         // Frames are final: cap requested corner radii at half of each view's shortest side.
         CornerRadiusClamp.applyAll()
@@ -1134,6 +1141,16 @@ public final class NativeBridge {
     }
 
     /// After the main layout pass, iterate registered scroll views and update their contentSize.
+    private static func transformedViews(in root: UIView) -> [(view: UIView, transform: CGAffineTransform)] {
+        var found: [(view: UIView, transform: CGAffineTransform)] = []
+        var queue = root.subviews
+        while let view = queue.popLast() {
+            if !view.transform.isIdentity { found.append((view, view.transform)) }
+            queue.append(contentsOf: view.subviews)
+        }
+        return found
+    }
+
     private func updateScrollViewContentSizes() {
         for nodeId in scrollViewNodeIDs {
             if let scrollView = viewRegistry[nodeId] as? UIScrollView {
