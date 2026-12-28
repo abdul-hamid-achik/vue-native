@@ -15,6 +15,8 @@ const {
   stop,
   seek,
   setVolume,
+  deactivate,
+  onInterrupted,
   startRecording,
   stopRecording,
   duration,
@@ -39,7 +41,7 @@ const {
 
 ```ts
 useAudio(): {
-  play: (uri: string, options?: AudioPlayOptions) => Promise<void>,
+  play: (uri: string, options?: AudioPlayOptions) => Promise<boolean>,
   pause: () => Promise<void>,
   resume: () => Promise<void>,
   stop: () => Promise<void>,
@@ -50,6 +52,8 @@ useAudio(): {
   pauseRecording: () => Promise<void>,
   resumeRecording: () => Promise<void>,
   onRecordingLevel: (handler: (level: RecordingLevel) => void) => () => void,
+  deactivate: () => Promise<boolean>,
+  onInterrupted: (handler: (interruption: AudioInterruption) => void) => () => void,
   duration: Ref<number>,
   position: Ref<number>,
   isPlaying: Ref<boolean>,
@@ -63,7 +67,9 @@ useAudio(): {
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `play` | `(uri: string, options?: AudioPlayOptions) => Promise<void>` | Start playing audio from a local or remote URI. |
+| `play` | `(uri: string, options?: AudioPlayOptions) => Promise<boolean>` | Start playing audio from a local or remote URI. Resolves `true` once the clip started and `false` when a later `play()`/`stop()` cancelled it first; rejects when it cannot be played. |
+| `deactivate` | `() => Promise<boolean>` | Release the audio session so other apps' audio resumes. See [Interruptions and other apps' audio](#interruptions-and-other-apps-audio). |
+| `onInterrupted` | `(handler) => () => void` | Called when playback is interrupted or an interruption ends. Returns an unsubscribe function. |
 | `pause` | `() => Promise<void>` | Pause the current playback. |
 | `resume` | `() => Promise<void>` | Resume paused playback. |
 | `stop` | `() => Promise<void>` | Stop playback and reset position to the beginning. |
@@ -102,6 +108,13 @@ interface AudioRecordOptions {
   metering?: boolean
 }
 
+interface AudioInterruption {
+  reason: 'interruption' | 'routeChange'
+  state: 'began' | 'ended'
+  /** With `ended`: the system suggests calling resume(). */
+  shouldResume?: boolean
+}
+
 interface RecordingLevel {
   /** 0 (−50 dBFS or quieter) to 1 (0 dBFS). */
   level: number
@@ -125,7 +138,27 @@ interface AudioRecordResult {
 |----------|---------|
 | iOS | Uses `AVAudioPlayer` for playback and `AVAudioRecorder` for recording. `startRecording` requests microphone permission itself when it was never asked, and rejects with `permission_denied` when denied. |
 | Android | Uses `MediaPlayer` for playback and `MediaRecorder` for recording. Requires `RECORD_AUDIO` permission for recording; it does not request it, so ask with `usePermissions` first. |
-| macOS | No Audio module yet. |
+| macOS | Uses `AVAudioPlayer` and `AVAudioRecorder`. No audio session: `deactivate()` is a no-op that resolves `false`, and `onInterrupted` handlers are never called. `rate` and `metering` are ignored. |
+
+## Interruptions and other apps' audio
+
+A phone call, Siri, an alarm or unplugging headphones pauses playback on iOS and Android: `isPlaying` becomes `false` and `onInterrupted` handlers run with `state: 'began'`. Nothing resumes by itself. When the system reports the end of an interruption you get `state: 'ended'`; call `resume()` if that fits your app. A permanent focus loss on Android and a route change never send `ended`.
+
+```ts
+const { onInterrupted, resume, deactivate } = useAudio()
+
+onInterrupted(({ state, shouldResume }) => {
+  if (state === 'ended' && shouldResume) resume()
+})
+
+// Done with sound for now (e.g. the lesson is over): let the user's music come back.
+await deactivate()
+```
+
+While your app plays audio, other apps' audio pauses.
+
+- **iOS** keeps the audio session active between clips, so music stays paused until you call `deactivate()`. It is never called for you, because doing it between clips would let the music blip back in. `deactivate()` resolves `false` and does nothing while a clip is playing or loading or a recording exists.
+- **Android** takes transient audio focus and returns it half a second after a clip ends or is stopped; `deactivate()` returns it at once.
 
 ## Recording errors
 
@@ -185,8 +218,8 @@ async function handleRecord() {
 ## Notes
 
 - Automatically stops playback and recording when the component unmounts to prevent resource leaks.
-- Subscribes to `audio:progress`, `audio:complete`, and `audio:error` global events from the native bridge.
-- iOS: calling `play()` again, or `stop()`, cancels a remote download that is still in flight, so a clip you stopped never starts playing afterwards. The superseded `play()` resolves without touching `isPlaying`, `duration`, or `error`. A `play()` that fails (bad URI, download or decode error) after the previous clip was stopped emits `audio:error`, which resets `isPlaying`.
+- Subscribes to `audio:progress`, `audio:complete`, `audio:error` and `audio:interrupted` global events from the native bridge. There is one native player, shared by every `useAudio()`; events of a clip that a newer `play()` replaced are ignored.
+- iOS and macOS: calling `play()` again, or `stop()`, cancels a remote download that is still in flight, so a clip you stopped never starts playing afterwards. The superseded `play()` resolves without touching `isPlaying`, `duration`, or `error`. A `play()` that fails (bad URI, download or decode error) after the previous clip was stopped emits `audio:error`, which resets `isPlaying`.
 - The `position` ref updates in real time during playback via progress events from the native layer.
 - Recording requires microphone permission on each platform. On iOS `startRecording` asks for it when the user was never asked (the call stays pending while the system prompt is up and has no timeout), so the first take no longer records silence. On Android, use `usePermissions` to request access before calling `startRecording`. On iOS, `usePermissions` first is still fine and lets you explain why you need the microphone before the system prompt appears.
 - iOS: calling `play()` while a recording is running keeps the audio session in `playAndRecord` (speaker output), so the microphone keeps capturing. After `stopRecording()` the session returns to playback-only.

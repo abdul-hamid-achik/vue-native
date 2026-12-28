@@ -298,7 +298,7 @@ export type {
   BiometryType, BiometryResult, HttpRequestConfig, HttpResponse,
   ColorScheme, Platform, PlatformSelectSpec, Dimensions, WebSocketStatus, WebSocketOptions,
   FileStat, SensorOptions, SensorData,
-  AudioPlayOptions, AudioRecordOptions, AudioRecordResult, RecordingLevel,
+  AudioPlayOptions, AudioRecordOptions, AudioRecordResult, RecordingLevel, AudioInterruption,
   ExecuteResult, Row, TransactionContext,
   PerformanceMetrics,
   SharedElementFrame, SharedElementRegistration,

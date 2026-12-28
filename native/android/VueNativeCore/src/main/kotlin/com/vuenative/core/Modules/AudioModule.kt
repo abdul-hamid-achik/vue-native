@@ -1,11 +1,18 @@
 package com.vuenative.core
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.util.UUID
 
@@ -14,7 +21,15 @@ import java.util.UUID
  *
  * Playback: MediaPlayer (play, pause, resume, stop, seek, setVolume)
  * Recording: MediaRecorder (startRecording, stopRecording, pauseRecording, resumeRecording)
- * Events: audio:progress, audio:complete, audio:error
+ * Events: audio:progress, audio:complete, audio:error, audio:interrupted
+ *
+ * `play()` echoes `options.playId` in its events and resolves `{ cancelled: true }`
+ * when a later play()/stop() supersedes it while it is still preparing.
+ *
+ * Audio focus: `play()` takes transient focus (other apps' audio pauses) and gives it
+ * back shortly after the clip ends or is stopped, so back-to-back clips keep it.
+ * `deactivate()` gives it back at once. Losing focus (call, alarm) or the output
+ * device (headphones unplugged) pauses playback and emits `audio:interrupted`.
  */
 class AudioModule : NativeModule {
     override val moduleName = "Audio"
@@ -28,6 +43,27 @@ class AudioModule : NativeModule {
 
     private val handler = Handler(Looper.getMainLooper())
     private var progressRunnable: Runnable? = null
+
+    private var playId: Int? = null
+    private var pendingPlay: ((Any?, String?) -> Unit)? = null
+    private var isInterrupted = false
+    private var focusRequest: AudioFocusRequest? = null
+    private var hasFocus = false
+    private var noisyReceiver: BroadcastReceiver? = null
+    private val releaseFocus = Runnable { abandonFocus() }
+
+    /** Test seam: observes every global event this module dispatches. */
+    internal var eventObserver: ((String, Map<String, Any>) -> Unit)? = null
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        handler.post { onFocusChange(change) }
+    }
+
+    private fun emit(event: String, payload: Map<String, Any> = emptyMap(), id: Int? = playId) {
+        val full = if (id != null) payload + ("playId" to id) else payload
+        eventObserver?.invoke(event, full)
+        bridge?.dispatchGlobalEvent(event, full)
+    }
 
     override fun initialize(context: Context, bridge: NativeBridge) {
         this.context = context.applicationContext
@@ -72,6 +108,7 @@ class AudioModule : NativeModule {
             "stopRecording" -> stopRecording(callback)
             "pauseRecording" -> pauseRecording(callback)
             "resumeRecording" -> resumeRecording(callback)
+            "deactivate" -> deactivate(callback)
             "getStatus" -> getStatus(callback)
             else -> callback(null, "AudioModule: Unknown method '$method'")
         }
@@ -81,12 +118,13 @@ class AudioModule : NativeModule {
 
     private fun play(uri: String, options: Map<String, Any?>, callback: (Any?, String?) -> Unit) {
         handler.post {
+            val id = (options["playId"] as? Number)?.toInt()
             try {
-                stopProgressReporting()
-                player?.release()
-                player = null
+                releasePlayer()
+                playId = id
 
                 val mp = MediaPlayer()
+                player = mp
                 mp.setDataSource(uri)
 
                 val volume = (options["volume"] as? Number)?.toFloat() ?: 1.0f
@@ -96,6 +134,9 @@ class AudioModule : NativeModule {
                 mp.isLooping = loop
 
                 mp.setOnPreparedListener {
+                    if (player !== it) return@setOnPreparedListener
+                    pendingPlay = null
+                    requestFocus()
                     it.start()
                     isPlaying = true
                     startProgressReporting()
@@ -106,24 +147,158 @@ class AudioModule : NativeModule {
                 }
 
                 mp.setOnCompletionListener {
+                    if (player !== it) return@setOnCompletionListener
                     isPlaying = false
                     stopProgressReporting()
-                    bridge?.dispatchGlobalEvent("audio:complete", emptyMap())
+                    scheduleFocusRelease()
+                    emit("audio:complete", id = id)
                 }
 
-                mp.setOnErrorListener { _, what, extra ->
+                mp.setOnErrorListener { failed, what, extra ->
+                    if (player !== failed) return@setOnErrorListener true
                     isPlaying = false
                     stopProgressReporting()
+                    scheduleFocusRelease()
                     val msg = "MediaPlayer error: what=$what extra=$extra"
-                    bridge?.dispatchGlobalEvent("audio:error", mapOf("message" to msg))
+                    pendingPlay?.invoke(null, msg)
+                    pendingPlay = null
+                    emit("audio:error", mapOf("message" to msg), id)
                     true
                 }
 
-                player = mp
+                pendingPlay = callback
                 mp.prepareAsync()
             } catch (e: Exception) {
-                callback(null, "Failed to play audio: ${e.message}")
+                pendingPlay = null
+                val msg = "Failed to play audio: ${e.message}"
+                callback(null, msg)
+                emit("audio:error", mapOf("message" to msg), id)
             }
+        }
+    }
+
+    /** Releases the current player; a play() still preparing resolves as cancelled. */
+    private fun releasePlayer() {
+        stopProgressReporting()
+        player?.release()
+        player = null
+        isPlaying = false
+        isInterrupted = false
+        pendingPlay?.invoke(mapOf("cancelled" to true), null)
+        pendingPlay = null
+    }
+
+    // MARK: - Audio focus and route changes
+
+    private fun audioManager(): AudioManager? =
+        context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private fun requestFocus() {
+        handler.removeCallbacks(releaseFocus)
+        registerNoisyReceiver()
+        if (hasFocus) return
+        val manager = audioManager() ?: return
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(focusListener, handler)
+                .build()
+            focusRequest = request
+            manager.requestAudioFocus(request)
+        } else {
+            @Suppress("DEPRECATION")
+            manager.requestAudioFocus(
+                focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            )
+        }
+        hasFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun scheduleFocusRelease() {
+        handler.removeCallbacks(releaseFocus)
+        handler.postDelayed(releaseFocus, FOCUS_RELEASE_DELAY_MS)
+    }
+
+    /** Returns true when focus was held and has been given back. */
+    private fun abandonFocus(): Boolean {
+        handler.removeCallbacks(releaseFocus)
+        unregisterNoisyReceiver()
+        if (!hasFocus) return false
+        hasFocus = false
+        val manager = audioManager() ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { manager.abandonAudioFocusRequest(it) }
+            focusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            manager.abandonAudioFocus(focusListener)
+        }
+        return true
+    }
+
+    private fun onFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (!isPlaying) return
+                isInterrupted = true
+                pauseForInterruption("interruption")
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                if (isPlaying) pauseForInterruption("interruption")
+                isInterrupted = false
+                abandonFocus()
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (!isInterrupted) return
+                isInterrupted = false
+                emit("audio:interrupted", mapOf(
+                    "reason" to "interruption", "state" to "ended", "shouldResume" to true
+                ))
+            }
+        }
+    }
+
+    private fun pauseForInterruption(reason: String) {
+        player?.pause()
+        isPlaying = false
+        stopProgressReporting()
+        emit("audio:interrupted", mapOf("reason" to reason, "state" to "began"))
+    }
+
+    private fun registerNoisyReceiver() {
+        val ctx = context ?: return
+        if (noisyReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+                handler.post { if (isPlaying) pauseForInterruption("routeChange") }
+            }
+        }
+        ContextCompat.registerReceiver(
+            ctx,
+            receiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        noisyReceiver = receiver
+    }
+
+    private fun unregisterNoisyReceiver() {
+        val receiver = noisyReceiver ?: return
+        noisyReceiver = null
+        context?.unregisterReceiver(receiver)
+    }
+
+    private fun deactivate(callback: (Any?, String?) -> Unit) {
+        handler.post {
+            val busy = isPlaying || pendingPlay != null || recorder != null
+            if (!busy) abandonFocus()
+            callback(mapOf("deactivated" to !busy), null)
         }
     }
 
@@ -138,6 +313,7 @@ class AudioModule : NativeModule {
 
     private fun resume(callback: (Any?, String?) -> Unit) {
         handler.post {
+            if (player != null) requestFocus()
             player?.start()
             isPlaying = true
             startProgressReporting()
@@ -147,10 +323,8 @@ class AudioModule : NativeModule {
 
     private fun stop(callback: (Any?, String?) -> Unit) {
         handler.post {
-            stopProgressReporting()
-            player?.release()
-            player = null
-            isPlaying = false
+            releasePlayer()
+            scheduleFocusRelease()
             callback(null, null)
         }
     }
@@ -179,7 +353,7 @@ class AudioModule : NativeModule {
             override fun run() {
                 val mp = player ?: return
                 if (isPlaying) {
-                    bridge?.dispatchGlobalEvent("audio:progress", mapOf(
+                    emit("audio:progress", mapOf(
                         "currentTime" to mp.currentPosition.toDouble() / 1000.0,
                         "duration" to mp.duration.toDouble() / 1000.0
                     ))
@@ -322,10 +496,14 @@ class AudioModule : NativeModule {
     }
 
     override fun destroy() {
-        stopProgressReporting()
-        player?.release()
-        player = null
+        releasePlayer()
+        abandonFocus()
         recorder?.release()
         recorder = null
+    }
+
+    private companion object {
+        /** Long enough for the next clip of a sequence to keep focus. */
+        const val FOCUS_RELEASE_DELAY_MS = 500L
     }
 }

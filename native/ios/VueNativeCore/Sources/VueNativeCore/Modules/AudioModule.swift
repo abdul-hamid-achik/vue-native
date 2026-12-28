@@ -6,7 +6,8 @@ import AVFoundation
 ///
 /// Methods:
 ///   - play(uri: String, options?: Object)  -- play audio from URI. Options: volume (0–1),
-///                                             loop (Bool), rate (0.5–2.0, 1.0 = normal speed).
+///                                             loop (Bool), rate (0.5–2.0, 1.0 = normal speed),
+///                                             playId (Number, echoed back in this clip's events).
 ///                                             Resolves `{ cancelled: true }` when a later
 ///                                             play()/stop() superseded it before it started.
 ///   - pause()                              -- pause playback
@@ -24,12 +25,20 @@ import AVFoundation
 ///   - stopRecording()                      -- stop recording, returns { uri, duration }
 ///   - pauseRecording()                     -- pause recording
 ///   - resumeRecording()                    -- resume recording
+///   - deactivate()                         -- deactivate the audio session and tell other apps
+///                                             they can resume (`.notifyOthersOnDeactivation`).
+///                                             Resolves `{ deactivated: false }` and does nothing
+///                                             while a clip plays or loads, or a recording exists.
+///                                             Never happens automatically.
 ///   - getStatus()                          -- returns current playback status
 ///
 /// Events (via bridge.dispatchGlobalEvent):
-///   - audio:progress { currentTime, duration }
-///   - audio:complete {}
-///   - audio:error { message }
+///   - audio:progress { currentTime, duration, playId? }
+///   - audio:complete { playId? }
+///   - audio:error { message, playId? }
+///   - audio:interrupted { reason: "interruption" | "routeChange", state: "began" | "ended",
+///     shouldResume?, playId? } -- a call/Siri/another app took the audio, or the output device
+///     (headphones) went away. Playback is paused and stays paused until resume().
 ///   - audio:recordingLevel { level, power, currentTime } -- ~12×/s while recording with
 ///     `startRecording({ metering: true })`; level is 0…1 (−50 dB…0 dB), power in dBFS
 final class AudioModule: NSObject, NativeModule {
@@ -47,6 +56,11 @@ final class AudioModule: NSObject, NativeModule {
     /// still current, so a stopped or superseded clip never begins playing later.
     private var playToken = 0
     private var downloadTask: URLSessionDataTask?
+    /// The JS caller's id for the current clip, echoed in its events so JS can drop
+    /// events that were already queued when a newer clip was requested.
+    private var playId: Int?
+    /// True between an interruption's "began" event and its "ended".
+    private var isInterrupted = false
 
     /// Test seam: observes every global event this module dispatches.
     var eventObserver: ((String, [String: Any]) -> Void)?
@@ -76,6 +90,9 @@ final class AudioModule: NSObject, NativeModule {
     /// True while a recording exists (recording or paused): the session must keep its
     /// input route, so `play()` must not drop to a playback-only category.
     var isRecordingActive: Bool { recorder != nil }
+
+    /// Test hook: the current player, if any.
+    var playerForTesting: AVAudioPlayer? { player }
 
     /// Test hook: installs a recorder without starting one.
     func installRecorderForTesting(_ recorder: AVAudioRecorder?) { self.recorder = recorder }
@@ -123,7 +140,9 @@ final class AudioModule: NSObject, NativeModule {
         recording ? (.playAndRecord, recordingSessionOptions) : (.playback, [])
     }
 
-    private func emit(_ event: String, _ payload: [String: Any] = [:]) {
+    private func emit(_ event: String, _ payload: [String: Any] = [:], playId: Int? = nil) {
+        var payload = payload
+        if let playId { payload["playId"] = playId }
         eventObserver?(event, payload)
         DispatchQueue.main.async { [weak self] in
             self?.bridge?.dispatchGlobalEvent(event, payload: payload)
@@ -147,6 +166,68 @@ final class AudioModule: NSObject, NativeModule {
     init(bridge: NativeBridge) {
         self.bridge = bridge
         super.init()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleInterruption(_:)),
+            name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification, object: nil)
+    }
+
+    // MARK: - Interruptions and route changes
+
+    /// AVAudioSession posts these on arbitrary threads; player state is main-thread only.
+    private func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
+    @objc private func handleInterruption(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+        let shouldResume = AVAudioSession.InterruptionOptions(rawValue: rawOptions).contains(.shouldResume)
+
+        onMain { [weak self] in
+            guard let self else { return }
+            switch type {
+            case .began:
+                // Nothing to report when this module had no audio going.
+                guard self.isPlaying || self.isRecordingActive else { return }
+                self.isInterrupted = true
+                self.pauseForInterruption(reason: "interruption")
+            case .ended:
+                guard self.isInterrupted else { return }
+                self.isInterrupted = false
+                self.emit("audio:interrupted", [
+                    "reason": "interruption", "state": "ended", "shouldResume": shouldResume,
+                ], playId: self.playId)
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    @objc private func handleRouteChange(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+        onMain { [weak self] in
+            // Headphones unplugged: pause instead of carrying on through the speaker.
+            guard let self, self.isPlaying else { return }
+            self.pauseForInterruption(reason: "routeChange")
+        }
+    }
+
+    private func pauseForInterruption(reason: String) {
+        if isPlaying {
+            player?.pause()
+            isPlaying = false
+            stopProgressReporting()
+        }
+        emit("audio:interrupted", ["reason": reason, "state": "began"], playId: playId)
     }
 
     // MARK: - Delegate to forward completion events
@@ -189,6 +270,9 @@ final class AudioModule: NSObject, NativeModule {
         case "resumeRecording":
             resumeRecording(callback: callback)
 
+        case "deactivate":
+            deactivate(callback: callback)
+
         case "getStatus":
             getStatus(callback: callback)
 
@@ -215,6 +299,8 @@ final class AudioModule: NSObject, NativeModule {
             self.player = nil
             self.playerDelegate = nil
             self.isPlaying = false
+            let playId = (options["playId"] as? NSNumber)?.intValue
+            self.playId = playId
 
             do {
                 let config = AudioModule.playSessionConfiguration(recording: self.isRecordingActive)
@@ -222,12 +308,12 @@ final class AudioModule: NSObject, NativeModule {
                     config.category, mode: .default, options: config.options)
                 try AVAudioSession.sharedInstance().setActive(true)
             } catch {
-                self.fail("Failed to set audio session: \(error.localizedDescription)", callback: callback)
+                self.fail("Failed to set audio session: \(error.localizedDescription)", playId: playId, callback: callback)
                 return
             }
 
             guard let url = URL(string: uri) else {
-                self.fail("Invalid audio URI: \(uri)", callback: callback)
+                self.fail("Invalid audio URI: \(uri)", playId: playId, callback: callback)
                 return
             }
 
@@ -242,12 +328,13 @@ final class AudioModule: NSObject, NativeModule {
 
     /// Rejects a play() and tells JS (`audio:error`) so `isPlaying` is reset: the
     /// previous player was already stopped when this is reached.
-    private func fail(_ message: String, callback: @escaping (Any?, String?) -> Void) {
+    private func fail(_ message: String, playId: Int?, callback: @escaping (Any?, String?) -> Void) {
         callback(nil, message)
-        emit("audio:error", ["message": message])
+        emit("audio:error", ["message": message], playId: playId)
     }
 
     private func downloadAndPlay(url: URL, token: Int, options: [String: Any], callback: @escaping (Any?, String?) -> Void) {
+        let playId = self.playId
         let task = CertificatePinning.shared.requestSession.dataTask(with: url) { [weak self] data, _, error in
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -258,18 +345,18 @@ final class AudioModule: NSObject, NativeModule {
                 }
                 self.downloadTask = nil
                 if let error = error {
-                    self.fail("Failed to download audio: \(error.localizedDescription)", callback: callback)
+                    self.fail("Failed to download audio: \(error.localizedDescription)", playId: playId, callback: callback)
                     return
                 }
                 guard let data = data else {
-                    self.fail("No audio data received", callback: callback)
+                    self.fail("No audio data received", playId: playId, callback: callback)
                     return
                 }
                 do {
                     let player = try AVAudioPlayer(data: data)
                     self.setupPlayer(player, options: options, callback: callback)
                 } catch {
-                    self.fail("Failed to initialize player: \(error.localizedDescription)", callback: callback)
+                    self.fail("Failed to initialize player: \(error.localizedDescription)", playId: playId, callback: callback)
                 }
             }
         }
@@ -282,7 +369,7 @@ final class AudioModule: NSObject, NativeModule {
             let player = try AVAudioPlayer(contentsOf: url)
             setupPlayer(player, options: options, callback: callback)
         } catch {
-            fail("Failed to play audio: \(error.localizedDescription)", callback: callback)
+            fail("Failed to play audio: \(error.localizedDescription)", playId: playId, callback: callback)
         }
     }
 
@@ -298,13 +385,14 @@ final class AudioModule: NSObject, NativeModule {
             player.rate = rate
         }
 
+        let token = playToken
+        let playId = self.playId
         let delegate = AudioPlayerDelegate { [weak self] _ in
-            guard let self = self else { return }
+            // A completion that lands after a newer play()/stop() is not reported.
+            guard let self = self, self.playToken == token else { return }
             self.isPlaying = false
             self.stopProgressReporting()
-            DispatchQueue.main.async { [weak self] in
-                self?.bridge?.dispatchGlobalEvent("audio:complete", payload: [:])
-            }
+            self.emit("audio:complete", playId: playId)
         }
         player.delegate = delegate
         self.playerDelegate = delegate
@@ -390,10 +478,10 @@ final class AudioModule: NSObject, NativeModule {
         guard player != nil, isPlaying else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let player = self.player else { return }
-            self.bridge?.dispatchGlobalEvent("audio:progress", payload: [
+            self.emit("audio:progress", [
                 "currentTime": player.currentTime,
                 "duration": player.duration,
-            ])
+            ], playId: self.playId)
         }
     }
 
@@ -555,6 +643,30 @@ final class AudioModule: NSObject, NativeModule {
             self?.recorder?.record()
             callback(nil, nil)
         }
+    }
+
+    // MARK: - Session
+
+    private func deactivate(callback: @escaping (Any?, String?) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            // Deactivating would cut off a clip (or one about to start) or the recording.
+            guard !self.isPlaying, self.downloadTask == nil, !self.isRecordingActive else {
+                callback(["deactivated": false], nil)
+                return
+            }
+            do {
+                try self.deactivateSession()
+                callback(["deactivated": true], nil)
+            } catch {
+                callback(nil, "Failed to deactivate audio session: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Test seam for the session deactivation.
+    var deactivateSession: () throws -> Void = {
+        try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     // MARK: - Status
