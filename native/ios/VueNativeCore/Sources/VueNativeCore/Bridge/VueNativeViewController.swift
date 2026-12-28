@@ -51,6 +51,11 @@ open class VueNativeViewController: UIViewController {
     /// Example: `URL(string: "ws://localhost:8174")`
     open var devServerURL: URL? { nil }
 
+    /// Background shown while the bundle loads, and behind any area the Vue root
+    /// view does not cover. Override to match your launch screen and avoid a
+    /// flash at startup. Defaults to black.
+    open var loadingBackgroundColor: UIColor { .black }
+
     // MARK: - Custom component registration
 
     /// Register a custom component factory under a component type name.
@@ -158,10 +163,9 @@ open class VueNativeViewController: UIViewController {
 
     override open func viewDidLoad() {
         super.viewDidLoad()
-        // Use black as the loading background so any unstyled gap between the
-        // native chrome and the Vue-rendered root view is not visible.
-        // The Vue app sets its own background colour via VSafeArea / VView props.
-        view.backgroundColor = .black
+        // Shown until the Vue root view covers it. The Vue app sets its own
+        // background colour via VSafeArea / VView props.
+        view.backgroundColor = loadingBackgroundColor
 
         installSwipeBackGesture()
         installErrorReloadHandler()

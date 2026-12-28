@@ -50,7 +50,7 @@ class FileSystemModuleTest {
     @Test
     fun everySinglePathMethodRejectsTraversal() {
         val expected = "FileSystem: path escapes the app sandbox: '../../etc/passwd'"
-        for (method in listOf("readFile", "deleteFile", "listDirectory", "stat", "exists", "mkdir")) {
+        for (method in listOf("readFile", "deleteFile", "listDirectory", "stat", "mkdir")) {
             val response = invoke(method, listOf<Any?>("../../etc/passwd"))
             assertNull("$method should reject a traversal path", response.result)
             assertEquals("$method produced an unexpected rejection", expected, response.error)

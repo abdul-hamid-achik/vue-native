@@ -3,12 +3,13 @@
  * NativeBridge module/method and handles reactive state and cleanup.
  */
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
-import { installMockBridge, withSetup } from './helpers'
+import { installMockBridge, withSetup, nextTick } from './helpers'
 
 const mockBridge = installMockBridge()
 
 const { NativeBridge } = await import('../bridge')
 const { __resetDatabaseInstanceCounts } = await import('../composables/useDatabase')
+const { __resetReducedMotion } = await import('../composables/useReducedMotion')
 
 // We need to spy on NativeBridge methods
 let invokeModuleSpy: ReturnType<typeof vi.spyOn>
@@ -23,6 +24,7 @@ describe('Composables', () => {
     mockBridge.reset()
     NativeBridge.reset()
     __resetDatabaseInstanceCounts()
+    __resetReducedMotion()
 
     // Clear tracked handlers
     globalEventHandlers.clear()
@@ -471,6 +473,15 @@ describe('Composables', () => {
       expect(isDark.value).toBe(true)
     })
 
+    it('starts with the scheme native published before the bundle ran', async () => {
+      vi.stubGlobal('__VN_colorScheme', 'dark')
+      const { useColorScheme } = await import('../composables/useColorScheme')
+      const { colorScheme, isDark } = await withSetup(() => useColorScheme())
+      expect(colorScheme.value).toBe('dark')
+      expect(isDark.value).toBe(true)
+      vi.unstubAllGlobals()
+    })
+
     it('uses the initial native color scheme instead of waiting for a change event', async () => {
       invokeModuleSpy.mockResolvedValueOnce({ colorScheme: 'dark' })
       const { useColorScheme } = await import('../composables/useColorScheme')
@@ -712,7 +723,7 @@ describe('Composables', () => {
       const { useAudio } = await import('../composables/useAudio')
       const { play, isPlaying, duration } = await withSetup(() => useAudio())
       await play('https://example.com/song.mp3', { volume: 0.8 })
-      expect(invokeModuleSpy).toHaveBeenCalledWith('Audio', 'play', ['https://example.com/song.mp3', { volume: 0.8 }])
+      expect(invokeModuleSpy).toHaveBeenCalledWith('Audio', 'play', ['https://example.com/song.mp3', { volume: 0.8, playId: expect.any(Number) }])
       expect(isPlaying.value).toBe(true)
       expect(duration.value).toBe(120)
     })
@@ -722,7 +733,7 @@ describe('Composables', () => {
       const { useAudio } = await import('../composables/useAudio')
       const { play } = await withSetup(() => useAudio())
       await play('https://example.com/clip.mp3', { rate: 0.75 })
-      expect(invokeModuleSpy).toHaveBeenCalledWith('Audio', 'play', ['https://example.com/clip.mp3', { rate: 0.75 }])
+      expect(invokeModuleSpy).toHaveBeenCalledWith('Audio', 'play', ['https://example.com/clip.mp3', { rate: 0.75, playId: expect.any(Number) }])
     })
 
     it('play leaves state untouched when native reports it was cancelled', async () => {
@@ -824,6 +835,111 @@ describe('Composables', () => {
       const { error } = await withSetup(() => useAudio())
       triggerGlobalEvent('audio:error', { message: 'Playback failed' })
       expect(error.value).toBe('Playback failed')
+    })
+
+    function playIdOfCall(index: number): number {
+      const calls = invokeModuleSpy.mock.calls.filter((c: unknown[]) => c[0] === 'Audio' && c[1] === 'play')
+      return (calls[index]![2] as any[])[1].playId
+    }
+
+    it('play resolves whether the clip started', async () => {
+      const { useAudio } = await import('../composables/useAudio')
+      const { play } = await withSetup(() => useAudio())
+      invokeModuleSpy.mockResolvedValueOnce({ duration: 2 })
+      await expect(play('file:///a.mp3')).resolves.toBe(true)
+      invokeModuleSpy.mockResolvedValueOnce({ cancelled: true })
+      await expect(play('file:///b.mp3')).resolves.toBe(false)
+    })
+
+    it('ignores events of a clip that a newer play() replaced', async () => {
+      invokeModuleSpy.mockResolvedValue({ duration: 10 })
+      const { useAudio } = await import('../composables/useAudio')
+      const { play, isPlaying, position, error } = await withSetup(() => useAudio())
+      await play('file:///a.mp3')
+      await play('file:///b.mp3')
+      const [old, current] = [playIdOfCall(0), playIdOfCall(1)]
+      expect(current).not.toBe(old)
+
+      triggerGlobalEvent('audio:progress', { currentTime: 9, duration: 10, playId: old })
+      triggerGlobalEvent('audio:error', { message: 'old clip', playId: old })
+      triggerGlobalEvent('audio:complete', { playId: old })
+      expect(isPlaying.value).toBe(true)
+      expect(position.value).toBe(0)
+      expect(error.value).toBeNull()
+
+      triggerGlobalEvent('audio:complete', { playId: current })
+      expect(isPlaying.value).toBe(false)
+    })
+
+    it('audio:interrupted clears isPlaying and reaches onInterrupted', async () => {
+      invokeModuleSpy.mockResolvedValue({ duration: 10 })
+      const { useAudio } = await import('../composables/useAudio')
+      const { play, isPlaying, onInterrupted } = await withSetup(() => useAudio())
+      const seen: unknown[] = []
+      const off = onInterrupted(i => seen.push(i))
+      await play('file:///a.mp3')
+      const playId = playIdOfCall(0)
+
+      triggerGlobalEvent('audio:interrupted', { reason: 'interruption', state: 'began', playId })
+      expect(isPlaying.value).toBe(false)
+      triggerGlobalEvent('audio:interrupted', { reason: 'interruption', state: 'ended', shouldResume: true, playId })
+      expect(isPlaying.value).toBe(false)
+      expect(seen).toEqual([
+        { reason: 'interruption', state: 'began' },
+        { reason: 'interruption', state: 'ended', shouldResume: true },
+      ])
+      off()
+      triggerGlobalEvent('audio:interrupted', { reason: 'routeChange', state: 'began', playId })
+      expect(seen).toHaveLength(2)
+    })
+
+    it('deactivate calls Audio.deactivate and reports the outcome', async () => {
+      const { useAudio } = await import('../composables/useAudio')
+      const { deactivate } = await withSetup(() => useAudio())
+      invokeModuleSpy.mockResolvedValueOnce({ deactivated: true })
+      await expect(deactivate()).resolves.toBe(true)
+      expect(invokeModuleSpy).toHaveBeenCalledWith('Audio', 'deactivate', [])
+      invokeModuleSpy.mockResolvedValueOnce({ deactivated: false })
+      await expect(deactivate()).resolves.toBe(false)
+    })
+  })
+
+  // ---------------------------------------------------------------------------
+  // useReducedMotion
+  // ---------------------------------------------------------------------------
+  describe('useReducedMotion', () => {
+    it('does not ask again after a failed query', async () => {
+      invokeModuleSpy.mockRejectedValue(new Error('timeout'))
+      const { reduceMotionPreference } = await import('../composables/useReducedMotion')
+
+      expect(await reduceMotionPreference()).toBe(false)
+      expect(reduceMotionPreference()).toBe(false)
+      expect(invokeModuleSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('reads the setting once and follows changes', async () => {
+      invokeModuleSpy.mockResolvedValue({ enabled: true })
+      const { useReducedMotion } = await import('../composables/useReducedMotion')
+      const { reduceMotion } = await withSetup(() => useReducedMotion())
+      await nextTick()
+      expect(invokeModuleSpy).toHaveBeenCalledWith('Accessibility', 'getReduceMotion', [], 1000)
+      expect(reduceMotion.value).toBe(true)
+
+      triggerGlobalEvent('accessibility:reduceMotion', { enabled: false })
+      expect(reduceMotion.value).toBe(false)
+
+      invokeModuleSpy.mockClear()
+      const second = await withSetup(() => useReducedMotion())
+      expect(second.reduceMotion.value).toBe(false)
+      expect(invokeModuleSpy).not.toHaveBeenCalled()
+    })
+
+    it('stays false when native cannot say', async () => {
+      invokeModuleSpy.mockRejectedValue(new Error('Unknown method'))
+      const { useReducedMotion } = await import('../composables/useReducedMotion')
+      const { reduceMotion } = await withSetup(() => useReducedMotion())
+      await nextTick()
+      expect(reduceMotion.value).toBe(false)
     })
   })
 
@@ -1678,6 +1794,8 @@ describe('Composables', () => {
         screenWidth: 393,
         screenHeight: 852,
         scale: 3,
+        appVersion: '1.4.0',
+        buildNumber: '57',
       }
       // First call is consumed by onMounted auto-fetch, second by manual fetchInfo
       invokeModuleSpy.mockResolvedValueOnce(deviceData).mockResolvedValueOnce(deviceData)
@@ -1689,6 +1807,8 @@ describe('Composables', () => {
       expect(info.screenWidth.value).toBe(393)
       expect(info.screenHeight.value).toBe(852)
       expect(info.scale.value).toBe(3)
+      expect(info.appVersion.value).toBe('1.4.0')
+      expect(info.buildNumber.value).toBe('57')
       expect(info.isLoaded.value).toBe(true)
     })
 

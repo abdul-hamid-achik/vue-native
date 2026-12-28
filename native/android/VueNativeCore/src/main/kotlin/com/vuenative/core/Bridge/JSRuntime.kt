@@ -1,6 +1,7 @@
 package com.vuenative.core
 
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -133,6 +134,15 @@ class JSRuntime(private val context: Context) {
 
     /** Load and execute a JavaScript bundle. Must be called after initialize().
      *  @param onComplete Optional callback invoked on main thread: (success, errorMessage). */
+    /** Keep `__VN_colorScheme` current after a configuration change. */
+    fun updateColorScheme(configuration: Configuration) {
+        executeVoidScript(colorSchemeScript(configuration))
+    }
+
+    /** The system appearance, readable by JS before any module call answers. */
+    internal fun colorSchemeScript(configuration: Configuration): String =
+        "globalThis.__VN_colorScheme='${DeviceInfoModule.colorScheme(configuration)}';"
+
     fun loadBundle(bundleCode: String, onComplete: ((Boolean, String?) -> Unit)? = null) {
         jsHandler.post {
             val engine = v8
@@ -148,6 +158,7 @@ class JSRuntime(private val context: Context) {
                 return@post
             }
             try {
+                engine.executeVoidScript(colorSchemeScript(context.resources.configuration))
                 engine.executeVoidScript(bundleCode)
                 Log.d(TAG, "Bundle loaded successfully")
                 mainHandler.post { onComplete?.invoke(true, null) }

@@ -5,7 +5,8 @@ import VueNativeShared
 ///
 /// Methods:
 ///   - getInfo()/getDeviceInfo() -> { platform, systemName, systemVersion,
-///     model, name, locale, colorScheme, screenWidth, screenHeight, scale }
+///     model, name, locale, colorScheme, screenWidth, screenHeight, scale,
+///     appVersion, buildNumber }
 final class DeviceInfoModule: NativeModule {
     let moduleName = "DeviceInfo"
 
@@ -44,6 +45,8 @@ final class DeviceInfoModule: NativeModule {
                     "screenWidth": screenWidth,
                     "screenHeight": screenHeight,
                     "scale": scale,
+                    "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+                    "buildNumber": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
                 ]
                 callback(info, nil)
 

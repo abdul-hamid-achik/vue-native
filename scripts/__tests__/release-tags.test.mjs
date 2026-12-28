@@ -14,6 +14,13 @@ import {
   syncReleaseTags,
 } from '../sync-release-tags.mjs'
 
+// Git hooks export GIT_DIR and friends (always in a linked worktree). Inherited,
+// they point every command below at the real repository instead of the fixture:
+// running this file from `pre-push` marked it bare and committed to the branch.
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('GIT_')) delete process.env[key]
+}
+
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }

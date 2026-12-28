@@ -36,6 +36,12 @@ The WebSocket URL used by the hot-reload client. Return `nil` in production. The
 
 Default: `nil`
 
+### `loadingBackgroundColor: NSColor?`
+
+Window background while the bundle loads. `nil` keeps the system window background, which follows light and dark mode.
+
+Default: `nil`
+
 These are the only window-controller configuration properties currently exposed for overriding. `windowTitle`, `windowSize`, `windowMinSize`, `registerCustomModules()`, and `registerCustomComponents()` are not public `VueNativeWindowController` APIs.
 
 ## Window configuration

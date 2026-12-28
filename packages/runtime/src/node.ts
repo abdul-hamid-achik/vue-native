@@ -10,6 +10,10 @@ export interface NativeNode {
   parent: NativeNode | null
   isText: boolean
   text?: string
+  /** True while `v-show` hides the node; its own `display` style is withheld from native. */
+  vShowHidden?: boolean
+  /** The `display` value from the node's own style, restored when `v-show` shows it again. */
+  styleDisplay?: unknown
 }
 
 let nextNodeId = 1

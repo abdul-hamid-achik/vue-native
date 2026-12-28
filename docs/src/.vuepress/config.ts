@@ -294,6 +294,7 @@ export default defineUserConfig({
             '/composables/useKeyboard.md',
             '/composables/useClipboard.md',
             '/composables/useAccessibility.md',
+            '/composables/useReducedMotion.md',
             '/composables/useShare.md',
             '/composables/useLinking.md',
             '/composables/useAnimation.md',

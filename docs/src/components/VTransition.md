@@ -47,6 +47,37 @@ const show = ref(false)
 | `leaveFrom` | `StyleProp` | -- | Initial style when leaving |
 | `leaveTo` | `StyleProp` | -- | Target style after leaving |
 | `easing` | `string` | `'ease'` | Animation easing function |
+| `mode` | `'default' \| 'out-in' \| 'in-out'` | `'default'` | How the leaving and entering views overlap during a keyed swap. See [Swapping screens](#swapping-screens). |
+
+### Swapping screens
+
+In the default mode the new view is inserted while the old one is still animating out, and **both take part in the layout**. Two `flex: 1` screens split the height for the length of the transition, then the new one jumps to full size. Unlike on the web, there is no CSS to take the leaving view out of the flow for you. Use one of these:
+
+`out-in`, when the two screens do not need to overlap. The old one leaves first, so only one is ever mounted:
+
+```vue
+<VTransition mode="out-in">
+  <VView :key="screen" :style="{ flex: 1 }">
+    <VText>{{ screen }}</VText>
+  </VView>
+</VTransition>
+```
+
+Absolute overlays, for a crossfade. Each screen fills the same parent, so neither pushes the other:
+
+```vue
+<VView :style="{ flex: 1 }">
+  <VTransition>
+    <VView :key="screen" :style="{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }">
+      <VText>{{ screen }}</VText>
+    </VView>
+  </VTransition>
+</VView>
+```
+
+### Reduce Motion
+
+When the user turns on Reduce Motion (iOS, macOS) or Remove animations (Android), `VTransition` keeps fading but no longer moves: `translateX`, `translateY`, `scale`, `scaleX`, `scaleY` and `rotate` stay at their resting values, so `name="slide"` becomes a fade. Read the setting yourself with [useReducedMotion](../composables/useReducedMotion.md) for your own animations.
 
 ### Built-in Transitions
 

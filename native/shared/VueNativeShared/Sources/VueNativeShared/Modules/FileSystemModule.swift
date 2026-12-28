@@ -6,7 +6,7 @@ import Foundation
 ///   - readFile(path: String, encoding: String?) -> String
 ///   - writeFile(path: String, content: String, encoding: String?)
 ///   - deleteFile(path: String)
-///   - exists(path: String) -> Bool
+///   - exists(path: String) -> Bool  (false for a path outside the sandbox)
 ///   - listDirectory(path: String) -> [String]
 ///   - downloadFile(url: String, destPath: String) -> String
 ///   - getDocumentsPath() -> String
@@ -128,8 +128,18 @@ public final class FileSystemModule: NativeModule {
                     callback(nil, "exists: missing path")
                     return
                 }
-                guard let url = self.resolve(path, callback: callback) else { return }
-                callback(self.fileManager.fileExists(atPath: url.path), nil)
+                // A path outside the sandbox is answered `false` rather than rejected:
+                // an absolute path saved before an app update points into the old
+                // container, and "is my file still there?" must not throw. It reveals
+                // nothing, since no I/O happens on it. Every other method rejects.
+                do {
+                    let url = try self.sandbox.resolve(path, fileManager: self.fileManager)
+                    callback(self.fileManager.fileExists(atPath: url.path), nil)
+                } catch FileSystemSandboxError.outsideSandbox {
+                    callback(false, nil)
+                } catch {
+                    callback(nil, error.localizedDescription)
+                }
 
             case "listDirectory":
                 guard let path = args.first as? String else {

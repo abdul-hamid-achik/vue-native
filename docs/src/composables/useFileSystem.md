@@ -60,7 +60,7 @@ useFileSystem(): {
 | `readFile` | `(path: string, encoding?: FileEncoding) => Promise<string>` | Read the contents of a file as a string. |
 | `writeFile` | `(path: string, content: string, encoding?: FileEncoding) => Promise<void>` | Write string content to a file. Creates the file if it does not exist. |
 | `deleteFile` | `(path: string) => Promise<void>` | Delete a file at the specified path. |
-| `exists` | `(path: string) => Promise<boolean>` | Check whether a file or directory exists at the given path. |
+| `exists` | `(path: string) => Promise<boolean>` | Check whether a file or directory exists at the given path. Resolves `false` for a path outside the app sandbox. |
 | `listDirectory` | `(path: string) => Promise<string[]>` | List the names of all files and subdirectories in a directory. |
 | `downloadFile` | `(url: string, destPath: string) => Promise<string>` | Download a file from a remote URL and save it to the destination path. Returns the destination path on success. |
 | `getDocumentsPath` | `() => Promise<string>` | Get the absolute path to the app's documents directory. |
@@ -92,6 +92,20 @@ interface FileStat {
 | iOS | Uses `FileManager` for all file operations. Documents and caches directories map to the standard iOS sandbox locations. |
 | Android | Uses `java.io.File` for all file operations. Documents directory maps to the app's internal files directory. Caches directory maps to the app's cache directory. |
 | macOS | Uses `FileManager`. On a non-sandboxed host the roots are per-app: `~/Library/Application Support/<bundle id>`, `~/Library/Caches/<bundle id>`, and a per-app temp folder. Documents live at `<Application Support>/<bundle id>/Documents`. A sandboxed host keeps its container. A host can opt back into the real `~/Documents` from Swift with `FileSystemSandbox.shared.allowsUserDocumentsDirectory = true`. |
+
+## Do not store absolute paths
+
+The absolute path of the app's directories is not stable. On iOS an app update moves the data container, so a path saved in a database or in storage by the previous version points outside the sandbox: `exists()` resolves `false` for it and every other call rejects. Store the file name (or a path relative to a known directory) and rebuild the full path when you use it:
+
+```ts
+const { getCachesPath, exists } = useFileSystem()
+
+const stored = 'lesson-42.mp3' // what you persist
+const path = `${await getCachesPath()}/${stored}`
+if (!(await exists(path))) {
+  // download it again
+}
+```
 
 ## Example
 

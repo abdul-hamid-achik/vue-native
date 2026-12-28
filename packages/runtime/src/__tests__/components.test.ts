@@ -9,6 +9,7 @@ import { installMockBridge, nextTick } from './helpers'
 const mockBridge = installMockBridge()
 
 const { NativeBridge } = await import('../bridge')
+const { reduceMotionPreference, __resetReducedMotion } = await import('../composables/useReducedMotion')
 const { resetNodeId } = await import('../node')
 const { render } = await import('../renderer')
 const { createNativeNode } = await import('../node')
@@ -49,6 +50,7 @@ describe('Components', () => {
   beforeEach(() => {
     mockBridge.reset()
     NativeBridge.reset()
+    __resetReducedMotion()
     resetNodeId()
   })
 
@@ -859,6 +861,116 @@ describe('Components', () => {
       animation.mockRestore()
     })
 
+    it.each([
+      ['already known', true],
+      ['still unknown at the first transition', false],
+    ])('fades without moving under Reduce Motion (%s)', async (_label, preloaded) => {
+      const animation = vi.spyOn(NativeBridge, 'invokeNativeModule').mockImplementation(
+        async (module, method) => (method === 'getReduceMotion' ? { enabled: true } : undefined),
+      )
+      if (preloaded) await reduceMotionPreference()
+      const show = ref(false)
+      const Root = defineComponent({
+        render() {
+          return createVNode(VTransition, { show: show.value, name: 'slide', duration: 25 }, {
+            default: () => [createVNode(VView)],
+          })
+        },
+      })
+      renderComponent(createVNode(Root))
+      await nextTick()
+      const stylesSent = () => animation.mock.calls
+        .filter(call => call[0] === 'Animation')
+        .map(call => (call[2] as unknown[])[1] as Record<string, number>)
+
+      show.value = true
+      for (let i = 0; i < 6; i++) await nextTick()
+      const entered = stylesSent()
+      // Whatever went out before the answer arrived, the animated step starts
+      // from the resting position.
+      expect(entered[entered.length - 2]).toEqual({ opacity: 0, translateX: 0 })
+      expect(entered[entered.length - 1]).toEqual({ opacity: 1, translateX: 0 })
+
+      animation.mockClear()
+      show.value = false
+      for (let i = 0; i < 6; i++) await nextTick()
+      expect(stylesSent()).toEqual([
+        { opacity: 1, translateX: 0 },
+        { opacity: 0, translateX: 0 },
+      ])
+      animation.mockRestore()
+    })
+
+    it('drops a leave still waiting for Reduce Motion when the same view enters again', async () => {
+      let answer: (value: unknown) => void = () => {}
+      const animation = vi.spyOn(NativeBridge, 'invokeNativeModule').mockImplementation(
+        (_module, method) => (method === 'getReduceMotion'
+          ? new Promise(resolve => (answer = resolve))
+          : Promise.resolve(undefined)),
+      )
+      const transition = ref()
+      renderComponent(createVNode(defineComponent({
+        render: () => createVNode(VTransition, { ref: transition, duration: 25 }, {
+          default: () => [createVNode(VView)],
+        }),
+      })))
+      await nextTick()
+      const el = createNativeNode('VView')
+
+      transition.value.onLeave(el, () => {})
+      transition.value.onEnter(el, () => {})
+      for (let i = 0; i < 4; i++) await nextTick()
+      answer({ enabled: false })
+      for (let i = 0; i < 6; i++) await nextTick()
+
+      const targets = animation.mock.calls
+        .filter(call => call[0] === 'Animation')
+        .map(call => call[2] as [number, { opacity: number }])
+        .filter(args => args[0] === el.id)
+      expect(targets[targets.length - 1]?.[1].opacity).toBe(1)
+      animation.mockRestore()
+    })
+
+    // What the VTransition docs say about layout during a keyed swap.
+    it.each([
+      ['default', 2],
+      ['out-in', 1],
+    ] as const)('mode %s has up to %i children mounted during a keyed swap', async (mode, most) => {
+      const release: Array<() => void> = []
+      let hold = false
+      const animation = vi.spyOn(NativeBridge, 'invokeNativeModule').mockImplementation(
+        (_module, method) => (hold && method === 'timing'
+          ? new Promise<void>(resolve => release.push(resolve))
+          : Promise.resolve(undefined)),
+      )
+      const key = ref('a')
+      const Root = defineComponent({
+        render() {
+          return createVNode(VView, null, {
+            default: () => [createVNode(VTransition, { mode, duration: 25 }, {
+              default: () => [createVNode(VView, { key: key.value })],
+            })],
+          })
+        },
+      })
+      const host = renderComponent(createVNode(Root))
+      for (let i = 0; i < 6; i++) await nextTick()
+      const mounted = () => host.children[0].children.filter(child => child.type === 'VView').length
+      let peak = mounted()
+
+      hold = true
+      key.value = 'b'
+      for (let i = 0; i < 6; i++) await nextTick()
+      peak = Math.max(peak, mounted())
+      hold = false
+      release.splice(0).forEach(resolve => resolve())
+      for (let i = 0; i < 10; i++) await nextTick()
+
+      expect(peak).toBe(most)
+      expect(mounted()).toBe(1)
+      animation.mockRestore()
+    })
+
     it('re-applies enterTo when the animated enter step is rejected', async () => {
       const enterTo = { opacity: 1 }
       const animation = vi.spyOn(NativeBridge, 'invokeNativeModule').mockImplementation(
@@ -903,7 +1015,8 @@ describe('Components', () => {
       const calls: TimingArgs[] = []
       let releaseFirst: (() => void) | undefined
       const animation = vi.spyOn(NativeBridge, 'invokeNativeModule').mockImplementation(
-        (_module, _method, args) => {
+        (_module, method, args) => {
+          if (method === 'getReduceMotion') return Promise.resolve({ enabled: false })
           const call = args as TimingArgs
           calls.push(call)
           // Hold the very first call (enterFrom of the first view) in flight.

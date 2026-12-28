@@ -30,7 +30,7 @@ useColorScheme(): { colorScheme: Ref<ColorScheme>, isDark: Ref<boolean> }
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `colorScheme` | `Ref<ColorScheme>` | The current system color scheme: `'light'` or `'dark'`. Defaults to `'light'`. |
+| `colorScheme` | `Ref<ColorScheme>` | The current system color scheme: `'light'` or `'dark'`. Starts with the system's scheme at launch. |
 | `isDark` | `Ref<boolean>` | Convenience boolean — `true` when `colorScheme` is `'dark'`. |
 
 ### Types
@@ -79,5 +79,5 @@ const theme = computed(() => ({
 ## Notes
 
 - The composable subscribes to native `colorScheme:change` events and automatically cleans up on `onUnmounted`.
-- `colorScheme` starts as `'light'`, then queries `DeviceInfo.getInfo()` after mount so an app launched in dark mode is corrected without waiting for a theme change.
+- Native publishes the system scheme before your bundle runs, so `colorScheme` is right on the first frame. It is also confirmed with `DeviceInfo.getInfo()` after mount, and is `'light'` where the native side publishes nothing (tests, older hosts).
 - Use `isDark` for simple conditional styling. Use `colorScheme` when you need the raw value (e.g., for a theme switcher UI).

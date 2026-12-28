@@ -5,6 +5,9 @@ import java.io.File
 import java.io.IOException
 import okhttp3.HttpUrl
 
+/** The path resolved fine but is outside every sandbox root. */
+class OutsideSandboxException(message: String) : IllegalArgumentException(message)
+
 /**
  * Confinement authority for every path handed to [FileSystemModule] by JavaScript.
  *
@@ -110,7 +113,7 @@ object FileSystemSandbox {
         if (allowedRoots(ctx).any { isInside(canonical, it) }) {
             return canonical
         }
-        throw IllegalArgumentException("FileSystem: path escapes the app sandbox: '$trimmed'")
+        throw OutsideSandboxException("FileSystem: path escapes the app sandbox: '$trimmed'")
     }
 
     /** `true` when [path] resolves inside the sandbox and is not reserved. */

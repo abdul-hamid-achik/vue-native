@@ -107,6 +107,8 @@ final class ModuleContractParityTest: XCTestCase {
         XCTAssertNotNil(info["screenWidth"])
         XCTAssertNotNil(info["screenHeight"])
         XCTAssertNotNil(info["scale"])
+        XCTAssertNotNil(info["appVersion"] as? String)
+        XCTAssertNotNil(info["buildNumber"] as? String)
     }
 
     // MARK: - Window (macOS-only)
@@ -227,9 +229,6 @@ final class ModuleContractParityTest: XCTestCase {
 
     func testFileSystemExistsReportsShape() async {
         let module = FileSystemModule()
-        // `exists` must be probed with an in-sandbox path: since P0-2 the module
-        // rejects anything outside the app sandbox instead of reporting `false`,
-        // so an out-of-sandbox probe no longer describes the result shape.
         guard let inside = await sandboxScratchPath(module, "vn-parity-missing-\(UUID().uuidString).txt") else {
             return XCTFail("getCachesPath returned no directory")
         }
@@ -243,8 +242,9 @@ final class ModuleContractParityTest: XCTestCase {
         let outside = "/definitely/not/here-\(UUID().uuidString)"
 
         let exists = await invoke(module, method: "exists", args: [outside])
-        XCTAssertNil(exists.result)
-        XCTAssertEqual(exists.error, "FileSystem: path escapes the app sandbox: '\(outside)'")
+        // `exists` alone answers `false` (a path saved before an app update).
+        XCTAssertNil(exists.error)
+        XCTAssertEqual(exists.result as? Bool, false)
 
         let read = await invoke(module, method: "readFile", args: ["/etc/passwd"])
         XCTAssertNil(read.result)

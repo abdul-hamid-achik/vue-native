@@ -5,7 +5,10 @@ import AVFoundation
 /// Uses AVFoundation which is available on both iOS and macOS.
 ///
 /// Methods:
-///   - play(uri: String, options?: Object)  -- play audio from URI
+///   - play(uri: String, options?: Object)  -- play audio from URI. `playId` (Number) is echoed
+///                                             back in this clip's events. Resolves
+///                                             `{ cancelled: true }` when a later play()/stop()
+///                                             superseded it before it started.
 ///   - pause()                              -- pause playback
 ///   - resume()                             -- resume playback
 ///   - stop()                               -- stop playback and release player
@@ -15,12 +18,16 @@ import AVFoundation
 ///   - stopRecording()                      -- stop recording, returns { uri, duration }
 ///   - pauseRecording()                     -- pause recording
 ///   - resumeRecording()                    -- resume recording
+///   - deactivate()                         -- no-op: macOS has no audio session. Resolves
+///                                             `{ deactivated: false }`.
 ///   - getStatus()                          -- returns current playback status
 ///
 /// Events (via eventDispatcher.dispatchGlobalEvent):
-///   - audio:progress { currentTime, duration }
-///   - audio:complete {}
-///   - audio:error { message }
+///   - audio:progress { currentTime, duration, playId? }
+///   - audio:complete { playId? }
+///   - audio:error { message, playId? }
+///
+/// macOS has no audio interruptions, so `audio:interrupted` is never emitted here.
 public final class AudioModule: NSObject, NativeModule {
     public let moduleName = "Audio"
 
@@ -29,6 +36,27 @@ public final class AudioModule: NSObject, NativeModule {
     private var progressTimer: Timer?
     private var isPlaying = false
     private weak var eventDispatcher: NativeEventDispatcher?
+    /// Bumped by `play()` and `stop()`; a download or completion of an older clip is dropped.
+    private var playToken = 0
+    private var downloadTask: URLSessionDataTask?
+    private var playId: Int?
+
+    private func emit(_ event: String, _ payload: [String: Any] = [:], playId: Int?) {
+        var payload = payload
+        if let playId { payload["playId"] = playId }
+        eventDispatcher?.dispatchGlobalEvent(event, payload: payload)
+    }
+
+    private func fail(_ message: String, playId: Int?, callback: @escaping (Any?, String?) -> Void) {
+        callback(nil, message)
+        emit("audio:error", ["message": message], playId: playId)
+    }
+
+    private func supersede() {
+        playToken += 1
+        downloadTask?.cancel()
+        downloadTask = nil
+    }
 
     // MARK: - Delegate to forward completion events
     private var playerDelegate: AudioPlayerDelegateImpl?
@@ -75,6 +103,9 @@ public final class AudioModule: NSObject, NativeModule {
         case "resumeRecording":
             resumeRecording(callback: callback)
 
+        case "deactivate":
+            callback(["deactivated": false], nil)
+
         case "getStatus":
             getStatus(callback: callback)
 
@@ -90,11 +121,17 @@ public final class AudioModule: NSObject, NativeModule {
             guard let self = self else { return }
 
             // Stop any existing playback
+            self.supersede()
             self.stopProgressReporting()
             self.player?.stop()
+            self.player = nil
+            self.playerDelegate = nil
+            self.isPlaying = false
+            let playId = (options["playId"] as? NSNumber)?.intValue
+            self.playId = playId
 
             guard let url = URL(string: uri) else {
-                callback(nil, "Invalid audio URI: \(uri)")
+                self.fail("Invalid audio URI: \(uri)", playId: playId, callback: callback)
                 return
             }
 
@@ -108,26 +145,34 @@ public final class AudioModule: NSObject, NativeModule {
     }
 
     private func downloadAndPlay(url: URL, options: [String: Any], callback: @escaping (Any?, String?) -> Void) {
-        CertificatePinning.shared.requestSession.dataTask(with: url) { [weak self] data, _, error in
+        let token = playToken
+        let playId = self.playId
+        let task = CertificatePinning.shared.requestSession.dataTask(with: url) { [weak self] data, _, error in
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                guard self.playToken == token else {
+                    callback(["cancelled": true], nil)
+                    return
+                }
+                self.downloadTask = nil
                 if let error = error {
-                    callback(nil, "Failed to download audio: \(error.localizedDescription)")
-                    self.eventDispatcher?.dispatchGlobalEvent("audio:error", payload: ["message": error.localizedDescription])
+                    self.fail("Failed to download audio: \(error.localizedDescription)", playId: playId, callback: callback)
                     return
                 }
                 guard let data = data else {
-                    callback(nil, "No audio data received")
+                    self.fail("No audio data received", playId: playId, callback: callback)
                     return
                 }
                 do {
                     let player = try AVAudioPlayer(data: data)
                     self.setupPlayer(player, options: options, callback: callback)
                 } catch {
-                    callback(nil, "Failed to initialize player: \(error.localizedDescription)")
+                    self.fail("Failed to initialize player: \(error.localizedDescription)", playId: playId, callback: callback)
                 }
             }
-        }.resume()
+        }
+        downloadTask = task
+        task.resume()
     }
 
     private func playLocal(url: URL, options: [String: Any], callback: @escaping (Any?, String?) -> Void) {
@@ -135,7 +180,7 @@ public final class AudioModule: NSObject, NativeModule {
             let player = try AVAudioPlayer(contentsOf: url)
             setupPlayer(player, options: options, callback: callback)
         } catch {
-            callback(nil, "Failed to play audio: \(error.localizedDescription)")
+            fail("Failed to play audio: \(error.localizedDescription)", playId: playId, callback: callback)
         }
     }
 
@@ -146,12 +191,15 @@ public final class AudioModule: NSObject, NativeModule {
         player.volume = volume
         player.numberOfLoops = loop ? -1 : 0
 
-        let delegate = AudioPlayerDelegateImpl { [weak self] successfully in
-            guard let self = self else { return }
-            self.isPlaying = false
-            self.stopProgressReporting()
-            DispatchQueue.main.async { [weak self] in
-                self?.eventDispatcher?.dispatchGlobalEvent("audio:complete", payload: [:])
+        let token = playToken
+        let playId = self.playId
+        let delegate = AudioPlayerDelegateImpl { [weak self] _ in
+            DispatchQueue.main.async {
+                // A completion that lands after a newer play()/stop() is not reported.
+                guard let self = self, self.playToken == token else { return }
+                self.isPlaying = false
+                self.stopProgressReporting()
+                self.emit("audio:complete", playId: playId)
             }
         }
         player.delegate = delegate
@@ -191,6 +239,7 @@ public final class AudioModule: NSObject, NativeModule {
     private func stop(callback: @escaping (Any?, String?) -> Void) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            self.supersede()
             self.player?.stop()
             self.player = nil
             self.playerDelegate = nil
@@ -236,10 +285,10 @@ public final class AudioModule: NSObject, NativeModule {
         guard player != nil, isPlaying else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let player = self.player else { return }
-            self.eventDispatcher?.dispatchGlobalEvent("audio:progress", payload: [
+            self.emit("audio:progress", [
                 "currentTime": player.currentTime,
                 "duration": player.duration,
-            ])
+            ], playId: self.playId)
         }
     }
 
@@ -347,6 +396,7 @@ public final class AudioModule: NSObject, NativeModule {
 
     public func destroy() {
         let cleanup = {
+            self.supersede()
             self.stopProgressReporting()
             self.player?.stop()
             self.player?.delegate = nil

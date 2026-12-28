@@ -31,6 +31,10 @@ open class VueNativeWindowController: NSWindowController {
     /// Return `nil` (the default) to disable hot reload and load only from the bundle.
     open var devServerURL: URL? { nil }
 
+    /// Window background while the bundle loads. `nil` (the default) keeps the
+    /// system window background, which follows light and dark mode.
+    open var loadingBackgroundColor: NSColor? { nil }
+
     // MARK: - Custom component registration (escape hatch)
 
     /// Register a custom component factory under a component type name.
@@ -125,7 +129,11 @@ open class VueNativeWindowController: NSWindowController {
         // Light Mode. Routed through StyleEngine's dynamic-color path so AppKit
         // re-resolves it on every appearance change instead of snapshotting the
         // mode the host happened to launch in.
-        StyleEngine.apply(key: "backgroundColor", value: "background", to: contentView)
+        if let loadingBackgroundColor {
+            contentView.layer?.backgroundColor = loadingBackgroundColor.cgColor
+        } else {
+            StyleEngine.apply(key: "backgroundColor", value: "background", to: contentView)
+        }
 
         #if DEBUG
         installHotReloadStatusIndicator(in: contentView)

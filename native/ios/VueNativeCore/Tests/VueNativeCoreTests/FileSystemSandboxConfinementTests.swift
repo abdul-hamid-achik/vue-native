@@ -38,7 +38,7 @@ final class FileSystemSandboxConfinementTests: XCTestCase {
     }
 
     func testIOSFileSystemModuleRejectsTraversalOnEveryPathMethod() {
-        for method in ["readFile", "writeFile", "deleteFile", "exists", "listDirectory", "stat", "mkdir"] {
+        for method in ["readFile", "writeFile", "deleteFile", "listDirectory", "stat", "mkdir"] {
             let args: [Any] = method == "writeFile" ? ["../../etc/passwd", "owned"] : ["../../etc/passwd"]
             let response = invoke(method, args: args)
             XCTAssertNil(response.result, "iOS \(method) should reject a traversal path")
@@ -48,6 +48,12 @@ final class FileSystemSandboxConfinementTests: XCTestCase {
                 "iOS \(method) produced an unexpected rejection"
             )
         }
+    }
+
+    func testIOSFileSystemExistsAnswersFalseOutsideTheSandbox() {
+        let response = invoke("exists", args: ["../../etc/passwd"])
+        XCTAssertNil(response.error)
+        XCTAssertEqual(response.result as? Bool, false)
     }
 
     func testIOSFileSystemModuleRejectsReservedOTADirectory() {

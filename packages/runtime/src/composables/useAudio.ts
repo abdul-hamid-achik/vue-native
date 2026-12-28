@@ -15,6 +15,15 @@ export interface AudioPlayOptions {
   rate?: number
 }
 
+export interface AudioInterruption {
+  /** `interruption`: a call, Siri or another app took the audio. `routeChange`: the output device (headphones) went away. */
+  reason: 'interruption' | 'routeChange'
+  /** `began`: playback is now paused. `ended`: the interruption is over (never sent for `routeChange`). */
+  state: 'began' | 'ended'
+  /** With `ended`: the system suggests calling `resume()`. */
+  shouldResume?: boolean
+}
+
 export interface AudioRecordOptions {
   /** Recording quality. Default "medium". */
   quality?: 'low' | 'medium' | 'high'
@@ -58,6 +67,18 @@ function getStringProp(record: Record<string, unknown> | null, key: string): str
 // ─── useAudio composable ─────────────────────────────────────────────────
 
 /**
+ * Id of the latest `play()` across every `useAudio()` instance (there is one
+ * native player). Native echoes it in the clip's events, so an event that was
+ * already queued when a newer clip was requested can be told apart and dropped.
+ */
+let latestPlayId = 0
+
+/** True for an event of an older clip. Events without an id are never stale. */
+function isStale(payload: { playId?: number } | undefined): boolean {
+  return typeof payload?.playId === 'number' && payload.playId !== latestPlayId
+}
+
+/**
  * Audio playback and recording composable.
  *
  * @example
@@ -92,19 +113,30 @@ export function useAudio() {
   })
 
   // Subscribe to progress events
-  const unsubProgress = NativeBridge.onGlobalEvent<{ currentTime?: number, duration?: number }>('audio:progress', (payload) => {
+  const unsubProgress = NativeBridge.onGlobalEvent<{ currentTime?: number, duration?: number, playId?: number }>('audio:progress', (payload) => {
+    if (isStale(payload)) return
     position.value = payload.currentTime ?? 0
     duration.value = payload.duration ?? 0
   })
 
-  const unsubComplete = NativeBridge.onGlobalEvent('audio:complete', () => {
+  const unsubComplete = NativeBridge.onGlobalEvent<{ playId?: number }>('audio:complete', (payload) => {
+    if (isStale(payload)) return
     isPlaying.value = false
     position.value = 0
   })
 
-  const unsubError = NativeBridge.onGlobalEvent<{ message?: string }>('audio:error', (payload) => {
+  const unsubError = NativeBridge.onGlobalEvent<{ message?: string, playId?: number }>('audio:error', (payload) => {
+    if (isStale(payload)) return
     error.value = payload.message ?? 'Unknown audio error'
     isPlaying.value = false
+  })
+
+  const interruptionHandlers = new Set<(i: AudioInterruption) => void>()
+  const unsubInterrupted = NativeBridge.onGlobalEvent<AudioInterruption & { playId?: number }>('audio:interrupted', (payload) => {
+    if (isStale(payload)) return
+    if (payload.state === 'began') isPlaying.value = false
+    const { reason, state, shouldResume } = payload
+    interruptionHandlers.forEach(fn => fn(shouldResume === undefined ? { reason, state } : { reason, state, shouldResume }))
   })
 
   // Auto-cleanup on component unmount
@@ -113,7 +145,9 @@ export function useAudio() {
     unsubComplete()
     unsubError()
     unsubLevel()
+    unsubInterrupted()
     levelHandlers.clear()
+    interruptionHandlers.clear()
     // Stop playback and recording to free resources
     NativeBridge.invokeNativeModule('Audio', 'stop', []).catch((err: unknown) => {
       if (__DEV__) console.warn('[vue-native] Audio.stop failed:', err)
@@ -125,17 +159,23 @@ export function useAudio() {
     }
   })
 
-  async function play(uri: string, options: AudioPlayOptions = {}): Promise<void> {
+  /**
+   * Plays a clip. Resolves `true` once it started, `false` when a later
+   * `play()`/`stop()` cancelled it first; rejects when it cannot be played.
+   */
+  async function play(uri: string, options: AudioPlayOptions = {}): Promise<boolean> {
     error.value = null
-    const result = asRecord(await NativeBridge.invokeNativeModule('Audio', 'play', [uri, options]))
-    // iOS resolves `{ cancelled: true }` when a later play()/stop() superseded this
+    const playId = ++latestPlayId
+    const result = asRecord(await NativeBridge.invokeNativeModule('Audio', 'play', [uri, { ...options, playId }]))
+    // Native resolves `{ cancelled: true }` when a later play()/stop() superseded this
     // call before the clip (e.g. a remote download) started: leave the state alone.
-    if (result?.cancelled === true) return
+    if (result?.cancelled === true) return false
     const audioDuration = getNumberProp(result, 'duration')
     if (audioDuration !== undefined) {
       duration.value = audioDuration
     }
     isPlaying.value = true
+    return true
   }
 
   async function pause(): Promise<void> {
@@ -204,6 +244,22 @@ export function useAudio() {
     await NativeBridge.invokeNativeModule('Audio', 'resumeRecording', [])
   }
 
+  /**
+   * Releases the audio session so other apps' audio (music, podcasts) resumes.
+   * Never done automatically. Resolves `false` and does nothing while a clip is
+   * playing or loading or a recording exists. No-op on macOS (resolves `false`).
+   */
+  async function deactivate(): Promise<boolean> {
+    const result = asRecord(await NativeBridge.invokeNativeModule('Audio', 'deactivate', []))
+    return result?.deactivated === true
+  }
+
+  /** Called when playback is interrupted or the interruption ends. Returns an unsubscribe. */
+  function onInterrupted(handler: (interruption: AudioInterruption) => void): () => void {
+    interruptionHandlers.add(handler)
+    return () => interruptionHandlers.delete(handler)
+  }
+
   /** Called with every level sample while recording with `metering: true`. Returns an unsubscribe. */
   function onRecordingLevel(handler: (level: RecordingLevel) => void): () => void {
     levelHandlers.add(handler)
@@ -218,6 +274,8 @@ export function useAudio() {
     stop,
     seek,
     setVolume,
+    deactivate,
+    onInterrupted,
 
     // Recording
     startRecording,

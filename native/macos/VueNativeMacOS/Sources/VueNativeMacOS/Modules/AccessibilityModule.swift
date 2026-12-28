@@ -7,6 +7,9 @@ import VueNativeShared
 /// Methods:
 ///   - announce(message: String) -- ask VoiceOver to speak a message without moving focus
 ///   - setFocus(nodeId: Int) -- move accessibility focus to the view with the given node id
+///   - getReduceMotion() -- resolves `{ enabled }` (System Settings > Accessibility > Display)
+///
+/// Events: `accessibility:reduceMotion { enabled }` when that setting changes.
 ///
 /// Both methods are best-effort: they never crash and report failures through
 /// the async callback so the JS side can log a warning.
@@ -15,8 +18,27 @@ final class AccessibilityModule: NativeModule {
     let moduleName = "Accessibility"
     private let viewLookup: (Int) -> NSView?
 
-    init(viewLookup: @escaping (Int) -> NSView?) {
+    private weak var eventDispatcher: NativeEventDispatcher?
+    private var motionObserver: NSObjectProtocol?
+
+    /// Test seam.
+    var isReduceMotionEnabled: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    init(viewLookup: @escaping (Int) -> NSView?, eventDispatcher: NativeEventDispatcher? = nil) {
         self.viewLookup = viewLookup
+        self.eventDispatcher = eventDispatcher
+        motionObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.eventDispatcher?.dispatchGlobalEvent(
+                "accessibility:reduceMotion", payload: ["enabled": self.isReduceMotionEnabled()])
+        }
+    }
+
+    func destroy() {
+        if let motionObserver { NSWorkspace.shared.notificationCenter.removeObserver(motionObserver) }
+        motionObserver = nil
     }
 
     func invoke(method: String, args: [Any], callback: @escaping (Any?, String?) -> Void) {
@@ -25,6 +47,10 @@ final class AccessibilityModule: NativeModule {
             handleAnnounce(args: args, callback: callback)
         case "setFocus":
             handleSetFocus(args: args, callback: callback)
+        case "getReduceMotion":
+            DispatchQueue.main.async { [weak self] in
+                callback(["enabled": self?.isReduceMotionEnabled() ?? false], nil)
+            }
         default:
             callback(nil, "AccessibilityModule: Unknown method '\(method)'")
         }
