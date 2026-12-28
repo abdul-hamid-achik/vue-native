@@ -49,7 +49,7 @@ See the [Styling guide](./styling.md) for the full property reference.
 | `transform` (CSS syntax) | Not available | Use `useAnimation` with `translateX`, `translateY`, `scale`, `rotate` |
 | `overflow: scroll` | Not available | Use `VScrollView` or `VList` |
 | CSS variables / `calc()` | Not available | Compute values in JavaScript |
-| `display: none` | Not available | Use `v-if` to remove or `v-show` (sets `opacity: 0` + disables interaction) |
+| `display: none` | Supported | The view is hidden and leaves the layout. `v-if` removes it; `v-show` toggles `display` and keeps it mounted |
 
 ::: tip
 Think of styling in Vue Native as "Flexbox plus appearance properties." If a CSS feature requires the browser's layout engine or CSSOM, it will not work here.

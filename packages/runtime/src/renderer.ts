@@ -55,7 +55,7 @@ function getEventHandler(value: unknown): EventHandler | null {
  * Errors are caught to prevent breaking the Vue render loop.
  */
 function patchStyle(
-  nodeId: number,
+  node: NativeNode,
   prevStyle: unknown,
   nextStyle: unknown,
 ): void {
@@ -81,12 +81,19 @@ function patchStyle(
       }
     }
 
+    node.styleDisplay = next.display
+    // While v-show hides the node, a change to its own `display` must not reveal it.
+    if (node.vShowHidden && 'display' in changes) {
+      delete changes.display
+      hasChanges = Object.keys(changes).length > 0
+    }
+
     // Send all changes in a single bridge operation
     if (hasChanges) {
-      NativeBridge.updateStyles(nodeId, changes)
+      NativeBridge.updateStyles(node.id, changes)
     }
   } catch (err) {
-    console.error(`[VueNative] Error patching style on node ${nodeId}:`, err)
+    console.error(`[VueNative] Error patching style on node ${node.id}:`, err)
   }
 }
 
@@ -242,7 +249,7 @@ const nodeOps: RendererOptions<NativeNode, NativeNode> = {
 
       // Style prop: diff old and new style objects
       if (key === 'style') {
-        patchStyle(el.id, prevValue, nextValue)
+        patchStyle(el, prevValue, nextValue)
         return
       }
 
