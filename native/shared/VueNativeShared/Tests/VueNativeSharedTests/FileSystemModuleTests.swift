@@ -38,7 +38,7 @@ final class FileSystemModuleTests: XCTestCase {
     // MARK: - Rejections
 
     func testEveryReadPathRejectsTraversalOutsideTheSandbox() {
-        for method in ["readFile", "deleteFile", "listDirectory", "stat", "exists"] {
+        for method in ["readFile", "deleteFile", "listDirectory", "stat"] {
             let response = invoke(method, args: ["../../etc/passwd"])
             XCTAssertNil(response.result, "\(method) should reject a traversal path")
             XCTAssertEqual(
@@ -47,6 +47,15 @@ final class FileSystemModuleTests: XCTestCase {
                 "\(method) produced an unexpected rejection"
             )
         }
+    }
+
+    func testExistsAnswersFalseOutsideTheSandboxAndStillRejectsAnEmptyPath() {
+        for path in ["../../etc/passwd", "/etc/passwd", "/var/mobile/Containers/Data/Application/OLD/Caches/a.mp3"] {
+            let response = invoke("exists", args: [path])
+            XCTAssertNil(response.error, path)
+            XCTAssertEqual(response.result as? Bool, false, path)
+        }
+        XCTAssertEqual(invoke("exists", args: ["  "]).error, "FileSystem: path is empty")
     }
 
     func testWriteAndMkdirRejectTraversalOutsideTheSandbox() {

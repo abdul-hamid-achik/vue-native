@@ -128,8 +128,17 @@ class FileSystemModule : NativeModule {
                         callback(null, "exists: missing path")
                         return
                     }
-                val file = resolve(ctx, path, callback) ?: return
-                callback(file.exists(), null)
+                // A path outside the sandbox is answered `false` rather than rejected: an
+                // absolute path saved by a previous install may no longer be inside it, and
+                // "is my file still there?" must not throw. No I/O happens on such a path.
+                // Every other method rejects.
+                try {
+                    callback(FileSystemSandbox.resolve(ctx, path).exists(), null)
+                } catch (e: OutsideSandboxException) {
+                    callback(false, null)
+                } catch (e: IllegalArgumentException) {
+                    callback(null, e.message)
+                }
             }
             "listDirectory" -> {
                 val path = args.getOrNull(0)?.toString()
