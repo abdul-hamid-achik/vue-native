@@ -16,6 +16,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+// Git hooks export GIT_DIR (always in a linked worktree). Inherited, it would
+// point the fixture's `git add` and `commit` at the real repository.
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('GIT_')) delete process.env[key]
+}
+
 const here = dirname(fileURLToPath(import.meta.url))
 const CLI = join(here, '..', 'cli.ts')
 const CLI_VERSION = JSON.parse(
