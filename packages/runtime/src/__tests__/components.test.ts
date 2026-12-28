@@ -901,6 +901,36 @@ describe('Components', () => {
       animation.mockRestore()
     })
 
+    it('drops a leave still waiting for Reduce Motion when the same view enters again', async () => {
+      let answer: (value: unknown) => void = () => {}
+      const animation = vi.spyOn(NativeBridge, 'invokeNativeModule').mockImplementation(
+        (_module, method) => (method === 'getReduceMotion'
+          ? new Promise(resolve => (answer = resolve))
+          : Promise.resolve(undefined)),
+      )
+      const transition = ref()
+      renderComponent(createVNode(defineComponent({
+        render: () => createVNode(VTransition, { ref: transition, duration: 25 }, {
+          default: () => [createVNode(VView)],
+        }),
+      })))
+      await nextTick()
+      const el = createNativeNode('VView')
+
+      transition.value.onLeave(el, () => {})
+      transition.value.onEnter(el, () => {})
+      for (let i = 0; i < 4; i++) await nextTick()
+      answer({ enabled: false })
+      for (let i = 0; i < 6; i++) await nextTick()
+
+      const targets = animation.mock.calls
+        .filter(call => call[0] === 'Animation')
+        .map(call => call[2] as [number, { opacity: number }])
+        .filter(args => args[0] === el.id)
+      expect(targets[targets.length - 1]?.[1].opacity).toBe(1)
+      animation.mockRestore()
+    })
+
     // What the VTransition docs say about layout during a keyed swap.
     it.each([
       ['default', 2],

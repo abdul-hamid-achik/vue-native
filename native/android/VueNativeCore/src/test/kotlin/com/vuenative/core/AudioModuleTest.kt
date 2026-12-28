@@ -114,6 +114,35 @@ class AudioModuleTest {
     }
 
     @Test
+    fun pauseDuringAnInterruptionIsNotUndoneByItsEnd() {
+        play()
+        changeFocus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        call("pause")
+        changeFocus(AudioManager.AUDIOFOCUS_GAIN)
+
+        assertEquals(false, interruptions().last()["shouldResume"])
+    }
+
+    @Test
+    fun aClipIsNotStartedWhenFocusIsDenied() {
+        audioManager().setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+
+        assertEquals(mapOf("cancelled" to true), play())
+        assertEquals(false, isPlaying())
+    }
+
+    @Test
+    fun aSlowNextClipDoesNotLoseFocusToThePendingRelease() {
+        ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(SLOW), ShadowMediaPlayer.MediaInfo(2000, 60_000))
+        play()
+        call("stop")
+        call("play", SLOW)
+        shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+
+        assertNull(audioManager().lastAbandonedAudioFocusRequest)
+    }
+
+    @Test
     fun aPlayStillPreparingResolvesCancelledWhenStopped() {
         ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(SLOW), ShadowMediaPlayer.MediaInfo(2000, 60_000))
         var result: Any? = null

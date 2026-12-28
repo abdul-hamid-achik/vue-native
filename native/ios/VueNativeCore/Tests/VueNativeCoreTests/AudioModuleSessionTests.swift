@@ -76,6 +76,51 @@ final class AudioModuleSessionTests: XCTestCase {
         XCTAssertEqual(isPlaying(), false, "nothing resumes by itself")
     }
 
+    func testStopDuringAnInterruptionLeavesNothingToResume() {
+        _ = call("play", [clipURL.absoluteString])
+        interruption(.began)
+        _ = call("stop")
+        interruption(.ended, shouldResume: true)
+
+        XCTAssertEqual(interruptions.map { $0["state"] as? String }, ["began"])
+    }
+
+    func testPauseDuringAnInterruptionIsNotUndoneByItsEnd() {
+        _ = call("play", [clipURL.absoluteString])
+        interruption(.began)
+        _ = call("pause")
+        interruption(.ended, shouldResume: true)
+
+        XCTAssertEqual(interruptions.last?["state"] as? String, "ended")
+        XCTAssertEqual(interruptions.last?["shouldResume"] as? Bool, false)
+    }
+
+    func testResumeAfterAnInterruptionPlaysAgain() throws {
+        _ = call("play", [clipURL.absoluteString])
+        interruption(.began)
+        interruption(.ended, shouldResume: true)
+        _ = call("resume")
+
+        XCTAssertEqual(try XCTUnwrap(module.playerForTesting).isPlaying, true)
+        XCTAssertEqual(isPlaying(), true)
+    }
+
+    func testAnInterruptionCancelsAClipStillLoading() {
+        let done = expectation(description: "play")
+        var result: [String: Any]?
+        // Unroutable: the download is still pending when the call arrives.
+        module.invoke(method: "play", args: ["http://10.255.255.1/a.mp3", ["playId": 9]]) { value, _ in
+            result = value as? [String: Any]
+            done.fulfill()
+        }
+        _ = call("getStatus")
+        interruption(.began)
+        wait(for: [done], timeout: 5)
+
+        XCTAssertEqual(result?["cancelled"] as? Bool, true)
+        XCTAssertEqual(interruptions.first?["playId"] as? Int, 9)
+    }
+
     func testInterruptionWithoutAudioIsSilent() {
         interruption(.began)
         interruption(.ended)

@@ -47,6 +47,7 @@ class AudioModule : NativeModule {
     private var playId: Int? = null
     private var pendingPlay: ((Any?, String?) -> Unit)? = null
     private var isInterrupted = false
+    private var resumeUnwanted = false
     private var focusRequest: AudioFocusRequest? = null
     private var hasFocus = false
     private var noisyReceiver: BroadcastReceiver? = null
@@ -121,6 +122,8 @@ class AudioModule : NativeModule {
             val id = (options["playId"] as? Number)?.toInt()
             try {
                 releasePlayer()
+                // A release still pending from the last clip must not fire while this one loads.
+                handler.removeCallbacks(releaseFocus)
                 playId = id
 
                 val mp = MediaPlayer()
@@ -136,7 +139,13 @@ class AudioModule : NativeModule {
                 mp.setOnPreparedListener {
                     if (player !== it) return@setOnPreparedListener
                     pendingPlay = null
-                    requestFocus()
+                    if (!requestFocus()) {
+                        // A call or another app holds the audio: do not play over it.
+                        releasePlayer()
+                        abandonFocus()
+                        callback(mapOf("cancelled" to true), null)
+                        return@setOnPreparedListener
+                    }
                     it.start()
                     isPlaying = true
                     startProgressReporting()
@@ -171,6 +180,7 @@ class AudioModule : NativeModule {
             } catch (e: Exception) {
                 pendingPlay = null
                 val msg = "Failed to play audio: ${e.message}"
+                scheduleFocusRelease()
                 callback(null, msg)
                 emit("audio:error", mapOf("message" to msg), id)
             }
@@ -193,13 +203,13 @@ class AudioModule : NativeModule {
     private fun audioManager(): AudioManager? =
         context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
-    private fun requestFocus() {
+    /** Asked for every clip, even while held: a call may have taken the audio since. */
+    private fun requestFocus(): Boolean {
         handler.removeCallbacks(releaseFocus)
         registerNoisyReceiver()
-        if (hasFocus) return
-        val manager = audioManager() ?: return
+        val manager = audioManager() ?: return true
         val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -216,7 +226,9 @@ class AudioModule : NativeModule {
                 focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
             )
         }
-        hasFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        val granted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        hasFocus = hasFocus || granted
+        return granted
     }
 
     private fun scheduleFocusRelease() {
@@ -246,6 +258,7 @@ class AudioModule : NativeModule {
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 if (!isPlaying) return
                 isInterrupted = true
+                resumeUnwanted = false
                 pauseForInterruption("interruption")
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
@@ -257,7 +270,7 @@ class AudioModule : NativeModule {
                 if (!isInterrupted) return
                 isInterrupted = false
                 emit("audio:interrupted", mapOf(
-                    "reason" to "interruption", "state" to "ended", "shouldResume" to true
+                    "reason" to "interruption", "state" to "ended", "shouldResume" to !resumeUnwanted
                 ))
             }
         }
@@ -304,6 +317,7 @@ class AudioModule : NativeModule {
 
     private fun pause(callback: (Any?, String?) -> Unit) {
         handler.post {
+            if (isInterrupted) resumeUnwanted = true
             player?.pause()
             isPlaying = false
             stopProgressReporting()
@@ -313,7 +327,10 @@ class AudioModule : NativeModule {
 
     private fun resume(callback: (Any?, String?) -> Unit) {
         handler.post {
-            if (player != null) requestFocus()
+            if (player != null && !requestFocus()) {
+                callback(null, "Failed to resume audio: another app holds the audio")
+                return@post
+            }
             player?.start()
             isPlaying = true
             startProgressReporting()

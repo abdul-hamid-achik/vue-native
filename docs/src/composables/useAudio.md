@@ -142,7 +142,7 @@ interface AudioRecordResult {
 
 ## Interruptions and other apps' audio
 
-A phone call, Siri, an alarm or unplugging headphones pauses playback on iOS and Android: `isPlaying` becomes `false` and `onInterrupted` handlers run with `state: 'began'`. Nothing resumes by itself. When the system reports the end of an interruption you get `state: 'ended'`; call `resume()` if that fits your app. A permanent focus loss on Android and a route change never send `ended`.
+A phone call, Siri, an alarm or unplugging headphones pauses playback on iOS and Android: `isPlaying` becomes `false` and `onInterrupted` handlers run with `state: 'began'`. Nothing resumes by itself. When the system reports the end of an interruption you get `state: 'ended'`; call `resume()` if that fits your app. A permanent focus loss on Android and a route change never send `ended`. If you pause during an interruption, `shouldResume` is `false`; if you stop, nothing more is sent. A clip still loading when the interruption starts, or refused Android audio focus, is not started: `play()` resolves `false`. `resume()` rejects when the system does not let playback restart.
 
 ```ts
 const { onInterrupted, resume, deactivate } = useAudio()

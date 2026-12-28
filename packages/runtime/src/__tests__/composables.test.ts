@@ -908,6 +908,15 @@ describe('Composables', () => {
   // useReducedMotion
   // ---------------------------------------------------------------------------
   describe('useReducedMotion', () => {
+    it('does not ask again after a failed query', async () => {
+      invokeModuleSpy.mockRejectedValue(new Error('timeout'))
+      const { reduceMotionPreference } = await import('../composables/useReducedMotion')
+
+      expect(await reduceMotionPreference()).toBe(false)
+      expect(reduceMotionPreference()).toBe(false)
+      expect(invokeModuleSpy).toHaveBeenCalledTimes(1)
+    })
+
     it('reads the setting once and follows changes', async () => {
       invokeModuleSpy.mockResolvedValue({ enabled: true })
       const { useReducedMotion } = await import('../composables/useReducedMotion')

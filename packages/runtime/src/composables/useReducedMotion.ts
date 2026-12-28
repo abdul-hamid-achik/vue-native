@@ -36,7 +36,8 @@ export function reduceMotionPreference(): boolean | Promise<boolean> {
     'Accessibility', 'getReduceMotion', [], QUERY_TIMEOUT_MS,
   ).then(
     result => (known ??= result?.enabled === true),
-    () => false,
+    // Remembered: asking again would hold up every leave by the timeout.
+    () => (known ??= false),
   ).finally(() => {
     pending = undefined
   })

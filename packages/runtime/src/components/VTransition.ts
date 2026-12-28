@@ -241,7 +241,10 @@ export const VTransition = defineComponent({
         if (typeof preference === 'boolean' ? preference : await preference) {
           leaveTo = holdStill(leaveTo, leaveFrom)
         }
+        // Shown again while waiting: the new enter owns the view.
+        if (enterTokens.get(viewId) !== leaveToken) return
         await timing(viewId, leaveFrom, { duration: 0 })
+        if (enterTokens.get(viewId) !== leaveToken) return
         await timing(viewId, leaveTo, {
           duration: leaveDuration,
           easing: transitionProps.easing,

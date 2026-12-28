@@ -61,6 +61,9 @@ final class AudioModule: NSObject, NativeModule {
     private var playId: Int?
     /// True between an interruption's "began" event and its "ended".
     private var isInterrupted = false
+    /// The caller paused (or a loading clip was cancelled) during the interruption:
+    /// its "ended" must not ask to resume.
+    private var resumeUnwanted = false
 
     /// Test seam: observes every global event this module dispatches.
     var eventObserver: ((String, [String: Any]) -> Void)?
@@ -196,14 +199,23 @@ final class AudioModule: NSObject, NativeModule {
             switch type {
             case .began:
                 // Nothing to report when this module had no audio going.
-                guard self.isPlaying || self.isRecordingActive else { return }
+                let isLoading = self.downloadTask != nil
+                guard self.isPlaying || self.isRecordingActive || isLoading else { return }
                 self.isInterrupted = true
+                self.resumeUnwanted = isLoading
+                if isLoading {
+                    // It must not start over the call: the pending play() resolves as cancelled.
+                    self.playToken += 1
+                    self.downloadTask?.cancel()
+                    self.downloadTask = nil
+                }
                 self.pauseForInterruption(reason: "interruption")
             case .ended:
                 guard self.isInterrupted else { return }
                 self.isInterrupted = false
                 self.emit("audio:interrupted", [
-                    "reason": "interruption", "state": "ended", "shouldResume": shouldResume,
+                    "reason": "interruption", "state": "ended",
+                    "shouldResume": shouldResume && !self.resumeUnwanted,
                 ], playId: self.playId)
             @unknown default:
                 break
@@ -299,6 +311,7 @@ final class AudioModule: NSObject, NativeModule {
             self.player = nil
             self.playerDelegate = nil
             self.isPlaying = false
+            self.forgetPlaybackInterruption()
             let playId = (options["playId"] as? NSNumber)?.intValue
             self.playId = playId
 
@@ -409,8 +422,18 @@ final class AudioModule: NSObject, NativeModule {
         ], nil)
     }
 
+    /// A replaced or stopped clip has nothing to resume. A recording still waits for "ended".
+    private func forgetPlaybackInterruption() {
+        if isRecordingActive {
+            resumeUnwanted = true
+        } else {
+            isInterrupted = false
+        }
+    }
+
     private func pause(callback: @escaping (Any?, String?) -> Void) {
         DispatchQueue.main.async { [weak self] in
+            if self?.isInterrupted == true { self?.resumeUnwanted = true }
             self?.player?.pause()
             self?.isPlaying = false
             self?.stopProgressReporting()
@@ -421,7 +444,21 @@ final class AudioModule: NSObject, NativeModule {
     private func resume(callback: @escaping (Any?, String?) -> Void) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            self.player?.play()
+            guard let player = self.player else {
+                callback(nil, nil)
+                return
+            }
+            // An interruption leaves the session inactive.
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+                callback(nil, "Failed to resume audio: \(error.localizedDescription)")
+                return
+            }
+            guard player.play() else {
+                callback(nil, "Failed to resume audio")
+                return
+            }
             self.isPlaying = true
             self.startProgressReporting()
             callback(nil, nil)
@@ -439,6 +476,7 @@ final class AudioModule: NSObject, NativeModule {
             self.player = nil
             self.playerDelegate = nil
             self.isPlaying = false
+            self.forgetPlaybackInterruption()
             self.stopProgressReporting()
             callback(nil, nil)
         }
