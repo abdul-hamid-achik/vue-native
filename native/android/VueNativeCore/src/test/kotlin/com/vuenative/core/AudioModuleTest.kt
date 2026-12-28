@@ -127,8 +127,9 @@ class AudioModuleTest {
     fun aClipIsNotStartedWhenFocusIsDenied() {
         audioManager().setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
 
-        assertEquals(mapOf("cancelled" to true), play())
+        assertEquals(mapOf("cancelled" to true), play(playId = 4))
         assertEquals(false, isPlaying())
+        assertEquals(listOf(4), interruptions().map { it["playId"] })
     }
 
     @Test

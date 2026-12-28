@@ -143,6 +143,8 @@ class AudioModule : NativeModule {
                         // A call or another app holds the audio: do not play over it.
                         releasePlayer()
                         abandonFocus()
+                        // The previous clip is gone too: without this JS still shows it playing.
+                        emit("audio:interrupted", mapOf("reason" to "interruption", "state" to "began"), id)
                         callback(mapOf("cancelled" to true), null)
                         return@setOnPreparedListener
                     }
