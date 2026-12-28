@@ -901,6 +901,46 @@ describe('Components', () => {
       animation.mockRestore()
     })
 
+    // What the VTransition docs say about layout during a keyed swap.
+    it.each([
+      ['default', 2],
+      ['out-in', 1],
+    ] as const)('mode %s has up to %i children mounted during a keyed swap', async (mode, most) => {
+      const release: Array<() => void> = []
+      let hold = false
+      const animation = vi.spyOn(NativeBridge, 'invokeNativeModule').mockImplementation(
+        (_module, method) => (hold && method === 'timing'
+          ? new Promise<void>(resolve => release.push(resolve))
+          : Promise.resolve(undefined)),
+      )
+      const key = ref('a')
+      const Root = defineComponent({
+        render() {
+          return createVNode(VView, null, {
+            default: () => [createVNode(VTransition, { mode, duration: 25 }, {
+              default: () => [createVNode(VView, { key: key.value })],
+            })],
+          })
+        },
+      })
+      const host = renderComponent(createVNode(Root))
+      for (let i = 0; i < 6; i++) await nextTick()
+      const mounted = () => host.children[0].children.filter(child => child.type === 'VView').length
+      let peak = mounted()
+
+      hold = true
+      key.value = 'b'
+      for (let i = 0; i < 6; i++) await nextTick()
+      peak = Math.max(peak, mounted())
+      hold = false
+      release.splice(0).forEach(resolve => resolve())
+      for (let i = 0; i < 10; i++) await nextTick()
+
+      expect(peak).toBe(most)
+      expect(mounted()).toBe(1)
+      animation.mockRestore()
+    })
+
     it('re-applies enterTo when the animated enter step is rejected', async () => {
       const enterTo = { opacity: 1 }
       const animation = vi.spyOn(NativeBridge, 'invokeNativeModule').mockImplementation(
