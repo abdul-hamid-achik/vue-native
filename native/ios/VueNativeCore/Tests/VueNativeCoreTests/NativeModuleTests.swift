@@ -163,6 +163,8 @@ final class NativeModuleTests: XCTestCase {
                 XCTAssertNotNil(info["screenWidth"], "Should include screenWidth")
                 XCTAssertNotNil(info["screenHeight"], "Should include screenHeight")
                 XCTAssertNotNil(info["scale"], "Should include scale")
+                XCTAssertNotNil(info["appVersion"] as? String, "Should include appVersion")
+                XCTAssertNotNil(info["buildNumber"] as? String, "Should include buildNumber")
 
                 // Verify screen dimensions are positive
                 let width = info["screenWidth"] as? CGFloat ?? 0

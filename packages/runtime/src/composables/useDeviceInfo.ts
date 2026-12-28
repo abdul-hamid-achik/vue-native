@@ -15,6 +15,10 @@ export interface DeviceInfo {
   screenScale?: number
   locale?: string
   colorScheme?: 'light' | 'dark'
+  /** The app's marketing version (`CFBundleShortVersionString`, `versionName`). */
+  appVersion?: string
+  /** The app's build number (`CFBundleVersion`, `versionCode`). */
+  buildNumber?: string
 }
 
 /**
@@ -35,6 +39,8 @@ export function useDeviceInfo() {
   const screenWidth = ref(0)
   const screenHeight = ref(0)
   const scale = ref(1)
+  const appVersion = ref('')
+  const buildNumber = ref('')
   const isLoaded = ref(false)
 
   async function fetchInfo(): Promise<void> {
@@ -49,6 +55,8 @@ export function useDeviceInfo() {
     screenWidth.value = info.screenWidth ?? 0
     screenHeight.value = info.screenHeight ?? 0
     scale.value = info.scale ?? info.screenScale ?? 1
+    appVersion.value = info.appVersion ?? ''
+    buildNumber.value = info.buildNumber ?? ''
     isLoaded.value = true
   }
 
@@ -66,6 +74,8 @@ export function useDeviceInfo() {
     screenWidth,
     screenHeight,
     scale,
+    appVersion,
+    buildNumber,
     isLoaded,
     fetchInfo,
   }

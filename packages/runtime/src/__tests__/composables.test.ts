@@ -1785,6 +1785,8 @@ describe('Composables', () => {
         screenWidth: 393,
         screenHeight: 852,
         scale: 3,
+        appVersion: '1.4.0',
+        buildNumber: '57',
       }
       // First call is consumed by onMounted auto-fetch, second by manual fetchInfo
       invokeModuleSpy.mockResolvedValueOnce(deviceData).mockResolvedValueOnce(deviceData)
@@ -1796,6 +1798,8 @@ describe('Composables', () => {
       expect(info.screenWidth.value).toBe(393)
       expect(info.screenHeight.value).toBe(852)
       expect(info.scale.value).toBe(3)
+      expect(info.appVersion.value).toBe('1.4.0')
+      expect(info.buildNumber.value).toBe('57')
       expect(info.isLoaded.value).toBe(true)
     })
 

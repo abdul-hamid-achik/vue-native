@@ -5,7 +5,7 @@ import UIKit
 ///
 /// Methods:
 ///   - getInfo()/getDeviceInfo() -> { model, systemVersion, name, locale,
-///     colorScheme, screenWidth, screenHeight, scale }
+///     colorScheme, screenWidth, screenHeight, scale, appVersion, buildNumber }
 final class DeviceInfoModule: NativeModule {
     let moduleName = "DeviceInfo"
 
@@ -26,7 +26,9 @@ final class DeviceInfoModule: NativeModule {
                     "colorScheme": colorScheme,
                     "screenWidth": screen.bounds.width,
                     "screenHeight": screen.bounds.height,
-                    "scale": screen.scale
+                    "scale": screen.scale,
+                    "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+                    "buildNumber": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
                 ]
                 callback(info, nil)
 

@@ -1,6 +1,7 @@
 package com.vuenative.core
 
 import android.content.Context
+import android.content.pm.PackageInfo
 import android.content.res.Configuration
 import android.os.Build
 import java.util.Locale
@@ -32,7 +33,26 @@ class DeviceInfoModule : NativeModule {
                     Configuration.SCREENLAYOUT_SIZE_MASK >= Configuration.SCREENLAYOUT_SIZE_LARGE),
                 "platform" to "android",
                 "bundleId" to context.packageName,
+                "appVersion" to appVersion(context),
+                "buildNumber" to buildNumber(context),
             )
+        }
+
+        private fun packageInfo(context: Context): PackageInfo? = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
+
+        private fun appVersion(context: Context): String = packageInfo(context)?.versionName ?: ""
+
+        private fun buildNumber(context: Context): String {
+            val info = packageInfo(context) ?: return ""
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toString()
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toString()
+            }
         }
 
         fun dimensions(context: Context): Map<String, Any> {

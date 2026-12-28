@@ -107,6 +107,8 @@ final class ModuleContractParityTest: XCTestCase {
         XCTAssertNotNil(info["screenWidth"])
         XCTAssertNotNil(info["screenHeight"])
         XCTAssertNotNil(info["scale"])
+        XCTAssertNotNil(info["appVersion"] as? String)
+        XCTAssertNotNil(info["buildNumber"] as? String)
     }
 
     // MARK: - Window (macOS-only)

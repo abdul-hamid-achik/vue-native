@@ -30,6 +30,8 @@ useDeviceInfo(): {
   screenWidth: Ref<number>
   screenHeight: Ref<number>
   scale: Ref<number>
+  appVersion: Ref<string>
+  buildNumber: Ref<string>
   isLoaded: Ref<boolean>
   fetchInfo: () => Promise<void>
 }
@@ -46,6 +48,8 @@ useDeviceInfo(): {
 | `screenWidth` | `Ref<number>` | Screen width in points. |
 | `screenHeight` | `Ref<number>` | Screen height in points. |
 | `scale` | `Ref<number>` | Screen pixel density scale factor (e.g., `3` for @3x Retina). |
+| `appVersion` | `Ref<string>` | Your app's version (`CFBundleShortVersionString` on Apple platforms, `versionName` on Android). |
+| `buildNumber` | `Ref<string>` | Your app's build number (`CFBundleVersion`, `versionCode`). |
 | `isLoaded` | `Ref<boolean>` | `true` after the native info has been fetched. |
 | `fetchInfo` | `() => Promise<void>` | Manually re-fetch device info. Called automatically on mount. |
 
