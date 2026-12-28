@@ -3,12 +3,13 @@
  * NativeBridge module/method and handles reactive state and cleanup.
  */
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
-import { installMockBridge, withSetup } from './helpers'
+import { installMockBridge, withSetup, nextTick } from './helpers'
 
 const mockBridge = installMockBridge()
 
 const { NativeBridge } = await import('../bridge')
 const { __resetDatabaseInstanceCounts } = await import('../composables/useDatabase')
+const { __resetReducedMotion } = await import('../composables/useReducedMotion')
 
 // We need to spy on NativeBridge methods
 let invokeModuleSpy: ReturnType<typeof vi.spyOn>
@@ -23,6 +24,7 @@ describe('Composables', () => {
     mockBridge.reset()
     NativeBridge.reset()
     __resetDatabaseInstanceCounts()
+    __resetReducedMotion()
 
     // Clear tracked handlers
     globalEventHandlers.clear()
@@ -890,6 +892,36 @@ describe('Composables', () => {
       expect(invokeModuleSpy).toHaveBeenCalledWith('Audio', 'deactivate', [])
       invokeModuleSpy.mockResolvedValueOnce({ deactivated: false })
       await expect(deactivate()).resolves.toBe(false)
+    })
+  })
+
+  // ---------------------------------------------------------------------------
+  // useReducedMotion
+  // ---------------------------------------------------------------------------
+  describe('useReducedMotion', () => {
+    it('reads the setting once and follows changes', async () => {
+      invokeModuleSpy.mockResolvedValue({ enabled: true })
+      const { useReducedMotion } = await import('../composables/useReducedMotion')
+      const { reduceMotion } = await withSetup(() => useReducedMotion())
+      await nextTick()
+      expect(invokeModuleSpy).toHaveBeenCalledWith('Accessibility', 'getReduceMotion', [], 1000)
+      expect(reduceMotion.value).toBe(true)
+
+      triggerGlobalEvent('accessibility:reduceMotion', { enabled: false })
+      expect(reduceMotion.value).toBe(false)
+
+      invokeModuleSpy.mockClear()
+      const second = await withSetup(() => useReducedMotion())
+      expect(second.reduceMotion.value).toBe(false)
+      expect(invokeModuleSpy).not.toHaveBeenCalled()
+    })
+
+    it('stays false when native cannot say', async () => {
+      invokeModuleSpy.mockRejectedValue(new Error('Unknown method'))
+      const { useReducedMotion } = await import('../composables/useReducedMotion')
+      const { reduceMotion } = await withSetup(() => useReducedMotion())
+      await nextTick()
+      expect(reduceMotion.value).toBe(false)
     })
   })
 

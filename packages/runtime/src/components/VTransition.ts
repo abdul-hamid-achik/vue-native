@@ -1,5 +1,6 @@
 import { BaseTransition, defineComponent, h, ref, type VNode, type PropType } from '@vue/runtime-core'
 import { useAnimation, Easing, type EasingType } from '../composables/useAnimation'
+import { reduceMotionPreference } from '../composables/useReducedMotion'
 
 export type TransitionMode = 'in-out' | 'out-in' | 'default'
 
@@ -31,6 +32,31 @@ export interface TransitionProps {
 }
 
 const DefaultDuration = 300
+
+/** Style keys that move a view, with their resting values. */
+const MotionDefaults: Record<string, unknown> = {
+  translateX: 0,
+  translateY: 0,
+  scale: 1,
+  scaleX: 1,
+  scaleY: 1,
+  rotate: 0,
+}
+
+/**
+ * `styles` with every movement replaced by its value in `rest`, so that under
+ * Reduce Motion a view fades but never slides, grows or turns.
+ */
+function holdStill(
+  styles: Record<string, unknown>,
+  rest: Record<string, unknown>,
+): Record<string, unknown> {
+  const held = { ...styles }
+  for (const key in MotionDefaults) {
+    if (key in styles || key in rest) held[key] = rest[key] ?? MotionDefaults[key]
+  }
+  return held
+}
 
 function resolveAnimationTarget(el: unknown): number | undefined {
   if (!el) return undefined
@@ -84,6 +110,8 @@ export const VTransition = defineComponent({
   },
   setup(transitionProps, { slots, expose, attrs }) {
     const { timing } = useAnimation()
+    // Ask ahead of time, so the first transition rarely has to wait for the answer.
+    void reduceMotionPreference()
     const isAppearing = ref(false)
     const isLeaving = ref(false)
     const hasEntered = ref(!transitionProps.appear)
@@ -166,7 +194,15 @@ export const VTransition = defineComponent({
       const enterTo = transitionProps.enterTo ?? presets.enterTo
 
       try {
-        await timing(viewId, enterFrom, { duration: 0 })
+        const preference = reduceMotionPreference()
+        await timing(viewId, preference === true ? holdStill(enterFrom, enterTo) : enterFrom, { duration: 0 })
+        if (!isCurrent()) return
+        // Not known yet (first transition after launch): the start style went out
+        // at once, so take the movement back out of it before animating.
+        if (typeof preference !== 'boolean' && await preference) {
+          if (!isCurrent()) return
+          await timing(viewId, holdStill(enterFrom, enterTo), { duration: 0 })
+        }
         if (!isCurrent()) return
         await timing(viewId, enterTo, {
           duration: enterDuration(),
@@ -199,8 +235,14 @@ export const VTransition = defineComponent({
 
       try {
         const presets = presetStyles()
-        await timing(viewId, transitionProps.leaveFrom ?? presets.leaveFrom, { duration: 0 })
-        await timing(viewId, transitionProps.leaveTo ?? presets.leaveTo, {
+        const leaveFrom = transitionProps.leaveFrom ?? presets.leaveFrom
+        let leaveTo = transitionProps.leaveTo ?? presets.leaveTo
+        const preference = reduceMotionPreference()
+        if (typeof preference === 'boolean' ? preference : await preference) {
+          leaveTo = holdStill(leaveTo, leaveFrom)
+        }
+        await timing(viewId, leaveFrom, { duration: 0 })
+        await timing(viewId, leaveTo, {
           duration: leaveDuration,
           easing: transitionProps.easing,
         })

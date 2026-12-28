@@ -1,8 +1,10 @@
 package com.vuenative.core
 
 import android.content.Context
+import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 
 /**
@@ -10,6 +12,9 @@ import android.view.accessibility.AccessibilityEvent
  *
  * - `announce(message)` speaks a message through TalkBack without moving focus.
  * - `setFocus(nodeId)` moves accessibility focus to the view registered for `nodeId`.
+ * - `getReduceMotion()` resolves `{ enabled }`: true when animations are removed
+ *   (Settings > Accessibility > Remove animations, or a zero animator scale).
+ *   Changes are reported as `accessibility:reduceMotion { enabled }`.
  *
  * All view work runs on the main thread. Failures are best-effort: they are
  * reported through the callback rather than crashing the host.
@@ -17,11 +22,17 @@ import android.view.accessibility.AccessibilityEvent
 class AccessibilityModule : NativeModule {
     override val moduleName = "Accessibility"
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var appContext: Context? = null
+    private var motionObserver: ContentObserver? = null
+
+    /** Test seam: observes the change events this module dispatches. */
+    internal var eventObserver: ((String, Map<String, Any>) -> Unit)? = null
 
     override fun invoke(method: String, args: List<Any?>, bridge: NativeBridge, callback: (Any?, String?) -> Unit) {
         when (method) {
             "announce", "announceForAccessibility" -> handleAnnounce(args, bridge, callback)
             "setFocus" -> handleSetFocus(args, bridge, callback)
+            "getReduceMotion" -> callback(mapOf("enabled" to isReduceMotionEnabled()), null)
             else -> callback(null, "Unknown method: $method")
         }
     }
@@ -61,7 +72,28 @@ class AccessibilityModule : NativeModule {
         }
     }
 
+    private fun isReduceMotionEnabled(): Boolean {
+        val resolver = appContext?.contentResolver ?: return false
+        return Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+
     override fun initialize(context: Context, bridge: NativeBridge) {
-        // No setup required; views are resolved from the bridge per invocation.
+        appContext = context.applicationContext
+        val observer = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                val payload = mapOf<String, Any>("enabled" to isReduceMotionEnabled())
+                eventObserver?.invoke("accessibility:reduceMotion", payload)
+                bridge.dispatchGlobalEvent("accessibility:reduceMotion", payload)
+            }
+        }
+        context.applicationContext.contentResolver.registerContentObserver(
+            Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer
+        )
+        motionObserver = observer
+    }
+
+    override fun destroy() {
+        motionObserver?.let { appContext?.contentResolver?.unregisterContentObserver(it) }
+        motionObserver = null
     }
 }

@@ -6,12 +6,36 @@ import UIKit
 /// Methods:
 ///   - announce(message: String) -- announce a message via VoiceOver without moving focus
 ///   - setFocus(nodeId: Int) -- move VoiceOver accessibility focus to the view for nodeId
+///   - getReduceMotion() -- resolves `{ enabled }` (Settings > Accessibility > Motion)
+///
+/// Events: `accessibility:reduceMotion { enabled }` when that setting changes.
 ///
 /// Backs the `useAccessibility()` composable on the JS side. All UIKit and
 /// view-registry access happens on the main thread; failures are reported
 /// best-effort through the callback rather than crashing.
 final class AccessibilityModule: NativeModule {
     let moduleName = "Accessibility"
+
+    /// Test seams.
+    var isReduceMotionEnabled: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
+    var dispatchEvent: (String, [String: Any]) -> Void = { name, payload in
+        MainActor.assumeIsolated { NativeBridge.shared.dispatchGlobalEvent(name, payload: payload) }
+    }
+    private var motionObserver: NSObjectProtocol?
+
+    init() {
+        motionObserver = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.dispatchEvent("accessibility:reduceMotion", ["enabled": self.isReduceMotionEnabled()])
+        }
+    }
+
+    func destroy() {
+        if let motionObserver { NotificationCenter.default.removeObserver(motionObserver) }
+        motionObserver = nil
+    }
 
     func invoke(method: String, args: [Any], callback: @escaping (Any?, String?) -> Void) {
         switch method {
@@ -40,6 +64,11 @@ final class AccessibilityModule: NativeModule {
                     UIAccessibility.post(notification: .screenChanged, argument: view)
                     callback(nil, nil)
                 }
+            }
+
+        case "getReduceMotion":
+            DispatchQueue.main.async { [weak self] in
+                callback(["enabled": self?.isReduceMotionEnabled() ?? false], nil)
             }
 
         default:

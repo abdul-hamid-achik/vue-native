@@ -269,6 +269,7 @@ export {
   usePlatform, selectPlatform, useDimensions, useWebSocket, useFileSystem,
   useAccelerometer, useGyroscope,
   useAudio,
+  useReducedMotion,
   useDatabase,
   usePerformance,
   useSharedElementTransition, getSharedElementViewId, getRegisteredSharedElements,

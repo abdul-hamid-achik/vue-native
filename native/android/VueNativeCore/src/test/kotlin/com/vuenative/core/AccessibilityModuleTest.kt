@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -102,5 +103,24 @@ class AccessibilityModuleTest {
         module.invoke("bogus", emptyList(), bridge) { _, error -> callbackError = error }
 
         assertNotNull(callbackError)
+    }
+
+    @Test
+    fun getReduceMotionFollowsTheAnimatorScale() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val bridge = NativeBridge(context)
+        val module = AccessibilityModule()
+        module.initialize(context, bridge)
+        fun enabled(): Any? {
+            var result: Any? = null
+            module.invoke("getReduceMotion", emptyList(), bridge) { value, _ -> result = value }
+            return (result as Map<*, *>)["enabled"]
+        }
+
+        val scale = android.provider.Settings.Global.ANIMATOR_DURATION_SCALE
+        assertEquals(false, enabled())
+        android.provider.Settings.Global.putFloat(context.contentResolver, scale, 0f)
+        assertEquals(true, enabled())
+        module.destroy()
     }
 }

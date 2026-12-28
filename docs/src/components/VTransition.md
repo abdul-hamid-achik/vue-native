@@ -48,6 +48,10 @@ const show = ref(false)
 | `leaveTo` | `StyleProp` | -- | Target style after leaving |
 | `easing` | `string` | `'ease'` | Animation easing function |
 
+### Reduce Motion
+
+When the user turns on Reduce Motion (iOS, macOS) or Remove animations (Android), `VTransition` keeps fading but no longer moves: `translateX`, `translateY`, `scale`, `scaleX`, `scaleY` and `rotate` stay at their resting values, so `name="slide"` becomes a fade. Read the setting yourself with [useReducedMotion](../composables/useReducedMotion.md) for your own animations.
+
 ### Built-in Transitions
 
 #### Fade
