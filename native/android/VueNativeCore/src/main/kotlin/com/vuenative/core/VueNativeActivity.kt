@@ -104,6 +104,13 @@ abstract class VueNativeActivity : AppCompatActivity() {
     open fun getDevServerUrl(): String? = null
 
     /**
+     * Color (`@ColorInt`) shown while the bundle loads, and behind any area the Vue
+     * root view does not cover. `null` (the default) keeps the theme's window
+     * background.
+     */
+    open fun getLoadingBackgroundColor(): Int? = null
+
+    /**
      * Create application-specific native modules for one JavaScript world.
      *
      * This factory runs at startup and for every accepted hot reload. Return new
@@ -170,6 +177,7 @@ abstract class VueNativeActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+        getLoadingBackgroundColor()?.let { rootContainer.setBackgroundColor(it) }
         setContentView(rootContainer)
 
         // Make the app draw behind system bars for edge-to-edge
@@ -368,6 +376,7 @@ abstract class VueNativeActivity : AppCompatActivity() {
         // Hosts that opt into configChanges retain the same JS runtime, so emit
         // the two environment changes that composables subscribe to. Hosts that
         // recreate the Activity still receive the same values through getInfo.
+        runtime.updateColorScheme(newConfig)
         runtime.bridge.dispatchGlobalEvent("dimensionsChange", DeviceInfoModule.dimensions(this))
         runtime.bridge.dispatchGlobalEvent(
             "colorScheme:change",

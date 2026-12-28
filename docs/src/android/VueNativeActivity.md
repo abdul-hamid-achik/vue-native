@@ -36,6 +36,14 @@ Return the path to the JS bundle in your app's `assets/` folder.
 
 Return the WebSocket URL of the Vite dev server. Return `null` (default) to disable hot reload and load only from assets.
 
+### `getLoadingBackgroundColor(): Int?` (open)
+
+Color shown while the bundle loads, and behind any area your Vue root view does not cover. Return `null` (default) to keep the theme's window background.
+
+```kotlin
+override fun getLoadingBackgroundColor(): Int = Color.WHITE
+```
+
 ### `createNativeModules(): List<NativeModule>` (protected open)
 
 Return application-specific native modules. The Activity calls this factory at

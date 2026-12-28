@@ -473,6 +473,15 @@ describe('Composables', () => {
       expect(isDark.value).toBe(true)
     })
 
+    it('starts with the scheme native published before the bundle ran', async () => {
+      vi.stubGlobal('__VN_colorScheme', 'dark')
+      const { useColorScheme } = await import('../composables/useColorScheme')
+      const { colorScheme, isDark } = await withSetup(() => useColorScheme())
+      expect(colorScheme.value).toBe('dark')
+      expect(isDark.value).toBe(true)
+      vi.unstubAllGlobals()
+    })
+
     it('uses the initial native color scheme instead of waiting for a change event', async () => {
       invokeModuleSpy.mockResolvedValueOnce({ colorScheme: 'dark' })
       const { useColorScheme } = await import('../composables/useColorScheme')

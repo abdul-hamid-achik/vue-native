@@ -36,11 +36,21 @@ WebSocket URL of the Vite dev server. When non-nil, `HotReloadManager` connects 
 
 Default: `nil`
 
+### `loadingBackgroundColor: UIColor`
+
+Background shown while the bundle loads, and behind any area your Vue root view does not cover. Set it to your launch screen's color to avoid a flash at startup.
+
+Default: `.black`
+
+```swift
+override var loadingBackgroundColor: UIColor { .systemBackground }
+```
+
 ## What it does
 
 `VueNativeViewController` handles:
 
-1. Sets `view.backgroundColor = .systemBackground`
+1. Sets `view.backgroundColor` to `loadingBackgroundColor`
 2. Calls `JSRuntime.shared.initialize` — creates the JSContext and registers polyfills
 3. Inside the runtime callback, calls `NativeBridge.shared.initialize(rootViewController: self)` — registers `__VN_flushOperations` on the now-existing JSContext
 4. Loads the JS bundle from the embedded resource (or dev server)

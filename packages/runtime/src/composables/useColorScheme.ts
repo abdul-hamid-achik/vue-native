@@ -13,8 +13,12 @@ export type ColorScheme = 'light' | 'dark'
  * const bgColor = computed(() => isDark.value ? '#000' : '#FFF')
  */
 export function useColorScheme() {
-  const colorScheme = ref<ColorScheme>('light')
-  const isDark = ref(false)
+  // Native sets this before the bundle runs, so the first frame is already right.
+  const initial: ColorScheme = (globalThis as { __VN_colorScheme?: unknown }).__VN_colorScheme === 'dark'
+    ? 'dark'
+    : 'light'
+  const colorScheme = ref<ColorScheme>(initial)
+  const isDark = ref(initial === 'dark')
   let eventRevision = 0
   let isActive = true
 

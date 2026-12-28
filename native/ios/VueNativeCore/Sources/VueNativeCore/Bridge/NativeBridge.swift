@@ -117,6 +117,17 @@ public final class NativeBridge {
 
     private static var traitObserverKey: UInt8 = 99
 
+    // MARK: - Color Scheme
+
+    /// The system appearance, readable by JS before any module call answers.
+    nonisolated private static func setColorScheme(_ scheme: String, in context: JSContext) {
+        context.setObject(scheme, forKeyedSubscript: "__VN_colorScheme" as NSString)
+    }
+
+    private var currentColorScheme: String {
+        rootViewController?.traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
+    }
+
     // MARK: - Bridge Function Registration
 
     /// Register `__VN_flushOperations`, `__VN_teardown`, `__VN_log`, and `__VN_handleError`
@@ -187,10 +198,12 @@ public final class NativeBridge {
 
         // Register __VN_flushOperations on the JS context.
         // This is called from JS with a JSON string of batched operations.
+        let colorScheme = currentColorScheme
         runtime.jsQueue.async { [weak self] in
             guard let self = self, let context = runtime.context else { return }
 
             self.registerBridgeFunctions(on: context)
+            Self.setColorScheme(colorScheme, in: context)
         }
 
         // Register all native modules synchronously so they are available
@@ -831,7 +844,13 @@ public final class NativeBridge {
         // Monitor trait changes (dark mode) via a lightweight observer view
         let traitObserver = TraitObserverView()
         traitObserver.onChange = { [weak self] isDark in
-            self?.dispatchGlobalEvent("colorScheme:change", payload: ["colorScheme": isDark ? "dark" : "light"])
+            guard let self else { return }
+            let scheme = isDark ? "dark" : "light"
+            let runtime = self.runtime
+            runtime.jsQueue.async {
+                if let context = runtime.context { Self.setColorScheme(scheme, in: context) }
+            }
+            self.dispatchGlobalEvent("colorScheme:change", payload: ["colorScheme": scheme])
         }
         traitObserver.isHidden = true
         vc.view.addSubview(traitObserver)
@@ -1315,11 +1334,13 @@ public final class NativeBridge {
         // Step 2: JSRuntime.reload creates a fresh JSContext. Install bridge
         // functions before evaluating the new bundle so its initial render and
         // module calls cannot hit temporary polyfill stubs.
+        let colorScheme = currentColorScheme
         runtime.reload(
             bundle: bundle,
             teardownOldContext: false,
             prepareContext: { [weak self] context in
                 self?.registerBridgeFunctions(on: context)
+                Self.setColorScheme(colorScheme, in: context)
             },
             completion: { success in
                 guard success else {

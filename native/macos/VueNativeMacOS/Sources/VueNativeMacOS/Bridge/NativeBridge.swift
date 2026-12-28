@@ -97,6 +97,15 @@ public final class NativeBridge: @preconcurrency NativeEventDispatcher {
 
     /// Register `__VN_flushOperations`, `__VN_teardown`, `__VN_log`, and `__VN_handleError`
     /// on the given JSContext.
+    /// The system appearance, readable by JS before any module call answers.
+    nonisolated private static func setColorScheme(_ scheme: String, in context: JSContext) {
+        context.setObject(scheme, forKeyedSubscript: "__VN_colorScheme" as NSString)
+    }
+
+    private static func systemColorScheme() -> String {
+        NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? "dark" : "light"
+    }
+
     nonisolated private func registerBridgeFunctions(on context: JSContext) {
         let flushOps: @convention(block) (JSValue) -> Void = { [weak self] opsValue in
             guard let self = self else { return }
@@ -180,9 +189,11 @@ public final class NativeBridge: @preconcurrency NativeEventDispatcher {
 
         let runtime = self.runtime
 
+        let colorScheme = Self.systemColorScheme()
         runtime.jsQueue.async { [weak self] in
             guard let self = self, let context = runtime.context else { return }
             self.registerBridgeFunctions(on: context)
+            Self.setColorScheme(colorScheme, in: context)
         }
 
         // Register all native modules, passing self as event dispatcher and
@@ -728,6 +739,11 @@ public final class NativeBridge: @preconcurrency NativeEventDispatcher {
                         StyleEngine.reapplyDynamicColors(on: view)
                     }
                 }
+                let runtime = self.runtime
+                let scheme = isDark ? "dark" : "light"
+                runtime.jsQueue.async {
+                    if let context = runtime.context { Self.setColorScheme(scheme, in: context) }
+                }
                 self.dispatchGlobalEvent(
                     "colorScheme:change",
                     payload: ["colorScheme": isDark ? "dark" : "light"]
@@ -1035,11 +1051,13 @@ public final class NativeBridge: @preconcurrency NativeEventDispatcher {
 
                 self.clearManagedViewState()
 
+                let colorScheme = Self.systemColorScheme()
                 runtime.reload(
                     bundle: bundle,
                     teardownOldContext: false,
                     prepareContext: { [weak self] context in
                         self?.registerBridgeFunctions(on: context)
+                        Self.setColorScheme(colorScheme, in: context)
                     },
                     completion: { success in
                         guard success else {
